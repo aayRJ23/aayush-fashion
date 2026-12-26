@@ -14,6 +14,41 @@
 
 ---
 
+## 📸 Screenshots *(click any preview to zoom)*
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/home.jpg"><img src="assets/screenshots/home.jpg" width="420" alt="Aayush Fashion Hero Storefront" /></a><br/>
+      <sub><b>Storefront & Animated Hero</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/chatbot.jpg"><img src="assets/screenshots/chatbot.jpg" width="420" alt="Live MongoDB Atlas Chatbot" /></a><br/>
+      <sub><b>Live Concierge Chatbot (MongoDB Atlas)</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/admin-overview.jpg"><img src="assets/screenshots/admin-overview.jpg" width="420" alt="Admin Studio Overview Dashboard" /></a><br/>
+      <sub><b>Admin Studio — Analytics & KPIs</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/admin-dark.jpg"><img src="assets/screenshots/admin-dark.jpg" width="420" alt="Admin Promo Codes Dark Mode" /></a><br/>
+      <sub><b>Promo Codes Manager (Dark Mode)</b></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="assets/screenshots/tablet-store.jpg"><img src="assets/screenshots/tablet-store.jpg" width="230" alt="iPad Tablet Responsive Layout" /></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="assets/screenshots/mobile-store.jpg"><img src="assets/screenshots/mobile-store.jpg" width="160" alt="Mobile Dark Mode Layout" /></a>
+  <br/>
+  <sub><b>Responsive across iPad / Tablet & Mobile (Light & Dark Mode)</b></sub>
+</p>
+
+---
+
 ## ✨ Key Features
 
 ### 🛍️ Storefront (React + Framer Motion)
@@ -60,7 +95,8 @@ flowchart LR
 ```text
 aayush-fashion/
 ├── assets/
-│   └── images/              # 39 visually verified fashion product & editorial photos
+│   ├── images/              # 39 visually verified fashion product & editorial photos
+│   └── screenshots/         # Optimized README showcase previews
 ├── client/                  # React 19 + Vite + Framer Motion frontend
 │   ├── src/
 │   │   ├── components/
