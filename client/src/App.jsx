@@ -1,0 +1,833 @@
+import React, { useState, useEffect, useCallback } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import {
+  Truck,
+  RefreshCw,
+  ShieldCheck,
+  Database,
+  Search,
+  Copy,
+  ChevronUp
+} from "lucide-react";
+import { apiRequest, getToken, setToken } from "./api";
+import Navbar from "./components/Navbar";
+import HeroSlider from "./components/HeroSlider";
+import ProductCard from "./components/ProductCard";
+import Chatbot from "./components/Chatbot";
+import OrdersView from "./components/OrdersView";
+import AdminDashboard from "./components/AdminDashboard";
+import {
+  CartDrawer,
+  WishlistDrawer,
+  QuickViewModal,
+  AuthModal,
+  CheckoutModal
+} from "./components/DrawersAndModals";
+
+const CATS = ["All", "Men", "Women", "Kids", "Footwear", "Accessories"];
+
+const readStore = (k, fb) => {
+  try {
+    const raw = localStorage.getItem(k);
+    return raw ? JSON.parse(raw) : fb;
+  } catch {
+    return fb;
+  }
+};
+
+export default function App() {
+  const [view, setView] = useState("home");
+  const [theme, setTheme] = useState(() => localStorage.getItem("aayush_theme_v2") || "light");
+  const [user, setUser] = useState(null);
+
+  const [heroSlides, setHeroSlides] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [allProducts, setAllProducts] = useState([]);
+  const [catalog, setCatalog] = useState([]);
+  const [reviews, setReviews] = useState([]);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+
+  const [selectedCat, setSelectedCat] = useState("All");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("featured");
+
+  const [cart, setCart] = useState(() => readStore("aayush_cart_v2", []));
+  const [wishlist, setWishlist] = useState(() => readStore("aayush_wishlist_v2", []));
+  const [promoCode, setPromoCode] = useState(() => localStorage.getItem("aayush_promo_v2") || "");
+  const [promoRate, setPromoRate] = useState(0);
+
+  const [cartOpen, setCartOpen] = useState(false);
+  const [wishOpen, setWishOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [quickProduct, setQuickProduct] = useState(null);
+  const [showTop, setShowTop] = useState(false);
+  const [toasts, setToasts] = useState([]);
+
+  // Newsletter & Review form state
+  const [nlEmail, setNlEmail] = useState("");
+  const [nlMsg, setNlMsg] = useState({ text: "Saved directly to MongoDB Atlas newsletter table.", cls: "" });
+  const [revQuote, setRevQuote] = useState("");
+  const [revCity, setRevCity] = useState("Mumbai");
+  const [revRating, setRevRating] = useState(5);
+
+  const showToast = useCallback((text) => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-1), { id, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2500);
+  }, []);
+
+  // Theme sync
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("aayush_theme_v2", theme);
+    } catch {}
+  }, [theme]);
+
+  // Persist cart/wishlist/promo
+  useEffect(() => {
+    try {
+      localStorage.setItem("aayush_cart_v2", JSON.stringify(cart));
+    } catch {}
+  }, [cart]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("aayush_wishlist_v2", JSON.stringify(wishlist));
+    } catch {}
+  }, [wishlist]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("aayush_promo_v2", promoCode);
+    } catch {}
+  }, [promoCode]);
+
+  // Back to top listener
+  useEffect(() => {
+    const onScroll = () => setShowTop(window.scrollY > 520);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Initial load from Express + MongoDB Atlas
+  const loadStorefront = useCallback(async () => {
+    const [sf, prods, revs] = await Promise.all([
+      apiRequest("/api/storefront"),
+      apiRequest("/api/products"),
+      apiRequest("/api/reviews")
+    ]);
+    setHeroSlides(sf.heroSlides || []);
+    setCategories(sf.categories || []);
+    setAllProducts(prods.products || []);
+    setReviews(revs.reviews || []);
+  }, []);
+
+  useEffect(() => {
+    loadStorefront().catch((err) => showToast(err.message));
+    if (getToken()) {
+      apiRequest("/api/auth/me")
+        .then((d) => setUser(d.user))
+        .catch(() => setToken(""));
+    }
+  }, [loadStorefront, showToast]);
+
+  // Live filtered catalog query via Express API
+  const fetchCatalog = useCallback(async () => {
+    setLoadingCatalog(true);
+    try {
+      const qs = new URLSearchParams();
+      if (selectedCat !== "All") qs.set("category", selectedCat);
+      if (search.trim()) qs.set("search", search.trim());
+      if (sort !== "featured") qs.set("sort", sort);
+      const d = await apiRequest(`/api/products?${qs.toString()}`);
+      setCatalog(d.products || []);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, [selectedCat, search, sort, showToast]);
+
+  useEffect(() => {
+    const timer = setTimeout(fetchCatalog, 160);
+    return () => clearTimeout(timer);
+  }, [fetchCatalog]);
+
+  const jumpCategory = (cat) => {
+    setSelectedCat(cat);
+    if (view !== "home") {
+      setView("home");
+      setTimeout(() => document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" }), 120);
+    } else {
+      document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" });
+    }
+  };
+
+  const scrollTo = (id) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  const addToCart = (product, size, qty = 1) => {
+    const sz = size || product.sizes?.[0] || "One Size";
+    setCart((prev) => {
+      const existing = prev.find((i) => i.product.id === product.id && i.size === sz);
+      if (existing) {
+        return prev.map((i) =>
+          i.product.id === product.id && i.size === sz ? { ...i, qty: i.qty + qty } : i
+        );
+      }
+      return [...prev, { product, size: sz, qty }];
+    });
+    showToast(`Added "${product.name}" (${sz}) to bag`);
+  };
+
+  const updateCartQty = (id, size, delta) => {
+    setCart((prev) =>
+      prev
+        .map((i) => (i.product.id === id && i.size === size ? { ...i, qty: i.qty + delta } : i))
+        .filter((i) => i.qty > 0)
+    );
+  };
+
+  const removeFromCart = (id, size) => {
+    setCart((prev) => prev.filter((i) => !(i.product.id === id && i.size === size)));
+  };
+
+  const toggleWishlist = (product) => {
+    setWishlist((prev) => {
+      const exists = prev.some((x) => x.id === product.id);
+      showToast(exists ? "Removed from wishlist" : `Saved "${product.name}"`);
+      return exists ? prev.filter((x) => x.id !== product.id) : [...prev, product];
+    });
+  };
+
+  const handleApplyPromo = (code, rate) => {
+    setPromoCode(code);
+    if (rate !== undefined) setPromoRate(rate);
+    else if (code === "AAYUSH20") setPromoRate(0.2);
+    else if (code === "WELCOME10") setPromoRate(0.1);
+    else setPromoRate(0);
+    if (code) showToast(`Promo code ${code} applied!`);
+  };
+
+  const handleCopyPromo = async () => {
+    try {
+      await navigator.clipboard.writeText("AAYUSH20");
+    } catch {}
+    handleApplyPromo("AAYUSH20");
+  };
+
+  const submitNewsletter = async (e) => {
+    e.preventDefault();
+    try {
+      const data = await apiRequest("/api/newsletter", {
+        method: "POST",
+        body: { email: nlEmail }
+      });
+      setNlMsg({ text: data.message, cls: "ok" });
+      setNlEmail("");
+      showToast("Saved to Aayush Journal (MongoDB Atlas)");
+    } catch (err) {
+      setNlMsg({ text: err.message, cls: "err" });
+    }
+  };
+
+  const submitReview = async (e) => {
+    e.preventDefault();
+    if (!user) {
+      setAuthOpen(true);
+      return;
+    }
+    try {
+      const data = await apiRequest("/api/reviews", {
+        method: "POST",
+        body: { city: revCity, rating: revRating, quote: revQuote, productName: "Verified Collection" }
+      });
+      setReviews((prev) => [data.review, ...prev]);
+      setRevQuote("");
+      showToast("Review saved to MongoDB Atlas!");
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const cartCount = cart.reduce((s, i) => s + i.qty, 0);
+  const newArrivals = allProducts.filter((p) => p.isNew).slice(0, 8);
+  const offers = allProducts.filter((p) => p.isOffer).slice(0, 8);
+
+  return (
+    <>
+      <Navbar
+        view={view}
+        onNavigate={(v) => {
+          setView(v);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        onJumpCategory={jumpCategory}
+        search={search}
+        onSearchChange={setSearch}
+        theme={theme}
+        onToggleTheme={() => {
+          const next = theme === "dark" ? "light" : "dark";
+          setTheme(next);
+          showToast(next === "dark" ? "Dark editorial mode" : "Light alabaster mode");
+        }}
+        wishlistCount={wishlist.length}
+        cartCount={cartCount}
+        onOpenWishlist={() => setWishOpen(true)}
+        onOpenCart={() => setCartOpen(true)}
+        user={user}
+        onOpenAuth={() => setAuthOpen(true)}
+        onLogout={() => {
+          setToken("");
+          setUser(null);
+          if (view === "admin") setView("home");
+          showToast("Signed out cleanly");
+        }}
+      />
+
+      <main>
+        {view === "orders" ? (
+          <OrdersView
+            user={user}
+            onOpenAuth={() => setAuthOpen(true)}
+            onBackHome={() => setView("home")}
+          />
+        ) : view === "admin" && user?.role === "admin" ? (
+          <AdminDashboard
+            user={user}
+            onBackHome={() => setView("home")}
+            onCatalogChanged={() => {
+              loadStorefront();
+              fetchCatalog();
+            }}
+            showToast={showToast}
+          />
+        ) : (
+          <>
+            <HeroSlider
+              slides={heroSlides}
+              onJumpCategory={jumpCategory}
+              onScrollTo={scrollTo}
+            />
+
+            {/* Brand Promises */}
+            <section className="promises-strip">
+              <div className="container promises-grid">
+                <div className="promise-item">
+                  <Truck size={23} />
+                  <div>
+                    <strong>Express Delivery</strong>
+                    <span>Free shipping over &#8377;2,999</span>
+                  </div>
+                </div>
+                <div className="promise-item">
+                  <RefreshCw size={22} />
+                  <div>
+                    <strong>14-Day Exchange</strong>
+                    <span>Complimentary easy returns</span>
+                  </div>
+                </div>
+                <div className="promise-item">
+                  <Database size={22} />
+                  <div>
+                    <strong>Live MongoDB Atlas API</strong>
+                    <span>Real orders, reviews &amp; CRUD</span>
+                  </div>
+                </div>
+                <div className="promise-item">
+                  <ShieldCheck size={23} />
+                  <div>
+                    <strong>Demo Checkout</strong>
+                    <span>Zero real charges incurred</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Categories */}
+            <section className="section" id="categories">
+              <div className="container">
+                <div className="section-header">
+                  <div>
+                    <p className="eyebrow">Curated Departments</p>
+                    <h2 className="section-title">Shop by Category</h2>
+                  </div>
+                  <p className="section-subtitle">
+                    Five signature fashion edits served live from our Express + MongoDB Atlas catalog.
+                  </p>
+                </div>
+                <div className="categories-grid">
+                  {categories.map((cat, idx) => (
+                    <motion.button
+                      key={cat.name}
+                      className="category-card"
+                      initial={{ opacity: 0, y: 24 }}
+                      whileInView={{ opacity: 1, y: 0 }}
+                      viewport={{ once: true, amount: 0.2 }}
+                      transition={{ duration: 0.5, delay: idx * 0.06 }}
+                      whileHover={{ y: -5 }}
+                      onClick={() => jumpCategory(cat.name)}
+                    >
+                      <img src={cat.image} alt={cat.name} style={{ objectPosition: cat.position }} />
+                      <div className="category-overlay">
+                        <h3 className="category-name">{cat.name}</h3>
+                        <p className="category-tagline">{cat.tagline}</p>
+                        <span className="category-count">{cat.count} Pieces &rarr;</span>
+                      </div>
+                    </motion.button>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* New Arrivals */}
+            <section className="section section-alt" id="new-arrivals">
+              <div className="container">
+                <div className="section-header">
+                  <div>
+                    <p className="eyebrow">Just Landed</p>
+                    <h2 className="section-title">New Arrivals</h2>
+                  </div>
+                  <button className="btn btn-outline" onClick={() => jumpCategory("All")}>
+                    Shop Full Catalog
+                  </button>
+                </div>
+                <div className="products-grid">
+                  {newArrivals.map((p, i) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      index={i}
+                      wishlisted={wishlist.some((w) => w.id === p.id)}
+                      onToggleWishlist={toggleWishlist}
+                      onAddToCart={addToCart}
+                      onQuickView={setQuickProduct}
+                    />
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Full Live-Filtered Catalog */}
+            <section className="section" id="catalog">
+              <div className="container">
+                <div className="section-header">
+                  <div>
+                    <p className="eyebrow">Signature Collection</p>
+                    <h2 className="section-title">Explore All Pieces</h2>
+                  </div>
+                  <span className="catalog-count">
+                    {catalog.length} {catalog.length === 1 ? "Piece" : "Pieces"}
+                  </span>
+                </div>
+
+                <div className="catalog-toolbar">
+                  <div className="filter-tabs" role="tablist">
+                    {CATS.map((cat) => (
+                      <button
+                        key={cat}
+                        role="tab"
+                        aria-selected={selectedCat === cat}
+                        className={`filter-tab ${selectedCat === cat ? "active" : ""}`}
+                        onClick={() => setSelectedCat(cat)}
+                      >
+                        {selectedCat === cat && (
+                          <motion.span
+                            layoutId="activeFilterPill"
+                            className="filter-pill-bg"
+                            transition={{ type: "spring", stiffness: 360, damping: 28 }}
+                          />
+                        )}
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="toolbar-right">
+                    <div className="inline-search">
+                      <Search size={15} />
+                      <input
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Filter by name..."
+                      />
+                    </div>
+                    <select
+                      className="sort-select"
+                      value={sort}
+                      onChange={(e) => setSort(e.target.value)}
+                      aria-label="Sort products"
+                    >
+                      <option value="featured">Sort: Featured</option>
+                      <option value="price-asc">Price: Low to High</option>
+                      <option value="price-desc">Price: High to Low</option>
+                      <option value="rating-desc">Top Rated</option>
+                    </select>
+                  </div>
+                </div>
+
+                {loadingCatalog ? (
+                  <div className="products-grid">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={i} className="skeleton-card">
+                        <div className="skeleton-media shimmer" />
+                        <div className="skeleton-lines">
+                          <div className="shimmer" style={{ height: 12, width: "45%" }} />
+                          <div className="shimmer" style={{ height: 20, width: "85%" }} />
+                          <div className="shimmer" style={{ height: 14, width: "40%" }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : catalog.length === 0 ? (
+                  <div className="track-box" style={{ textAlign: "center", padding: "3.5rem 1rem" }}>
+                    <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.8rem" }}>
+                      No pieces matched your search
+                    </h3>
+                    <button
+                      className="btn btn-primary"
+                      style={{ marginTop: "1rem" }}
+                      onClick={() => {
+                        setSelectedCat("All");
+                        setSearch("");
+                        setSort("featured");
+                      }}
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
+                ) : (
+                  <motion.div layout className="products-grid">
+                    {catalog.map((p, i) => (
+                      <ProductCard
+                        key={p.id}
+                        product={p}
+                        index={i}
+                        wishlisted={wishlist.some((w) => w.id === p.id)}
+                        onToggleWishlist={toggleWishlist}
+                        onAddToCart={addToCart}
+                        onQuickView={setQuickProduct}
+                      />
+                    ))}
+                  </motion.div>
+                )}
+              </div>
+            </section>
+
+            {/* Offers Banner & Sale Pieces */}
+            <section className="section" id="offers">
+              <div className="container">
+                <div className="offer-banner">
+                  <img
+                    src="/images/offer-banner.jpg"
+                    alt="Aayush Fashion seasonal offers"
+                    className="offer-banner-img"
+                  />
+                  <div className="offer-banner-overlay">
+                    <p className="eyebrow light">Limited Season Privilege</p>
+                    <h2 className="offer-title">
+                      Save Up to 25% on
+                      <br />
+                      <em>Curated Essentials</em>
+                    </h2>
+                    <p className="offer-desc">
+                      Tap the promo code below to apply an extra 20% off directly on our server-validated
+                      demo checkout.
+                    </p>
+                    <div className="offer-actions">
+                      <button className="promo-code-chip" onClick={handleCopyPromo}>
+                        <span>AAYUSH20</span>
+                        <Copy size={15} />
+                      </button>
+                      <button className="btn btn-light" onClick={() => scrollTo("offersGridWrap")}>
+                        Browse Sale Edit
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="offersGridWrap" className="offers-grid-wrap">
+                  <div className="section-header">
+                    <div>
+                      <p className="eyebrow">Seasonal Markdowns</p>
+                      <h2 className="section-title">Exclusive Offers</h2>
+                    </div>
+                    <span className="catalog-count">Limited quantities</span>
+                  </div>
+                  <div className="products-grid">
+                    {offers.map((p, i) => (
+                      <ProductCard
+                        key={p.id}
+                        product={p}
+                        index={i}
+                        wishlisted={wishlist.some((w) => w.id === p.id)}
+                        onToggleWishlist={toggleWishlist}
+                        onAddToCart={addToCart}
+                        onQuickView={setQuickProduct}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Customer Reviews + Submit Form */}
+            <section className="section section-alt" id="reviews">
+              <div className="container">
+                <div className="section-header center">
+                  <div>
+                    <p className="eyebrow">Client Voices &bull; MongoDB Atlas Backed</p>
+                    <h2 className="section-title">Loved Across India</h2>
+                    <p className="section-subtitle">
+                      Real reviews persisted in our database — sign in to leave yours.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="reviews-grid">
+                  {reviews.slice(0, 8).map((r) => (
+                    <article key={r.id} className="review-card">
+                      <div className="review-stars">{"★".repeat(r.rating)}</div>
+                      <p className="review-quote">&ldquo;{r.quote}&rdquo;</p>
+                      <div className="review-author">
+                        <strong>
+                          {r.name} &mdash; {r.city}
+                        </strong>
+                        <span>Verified &middot; {r.product_name}</span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+
+                <form className="review-form-box" onSubmit={submitReview}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.7rem", marginBottom: "0.9rem" }}>
+                    <strong style={{ fontFamily: "var(--font-display)", fontSize: "1.4rem" }}>
+                      Share Your Review
+                    </strong>
+                    {!user && (
+                      <button type="button" className="btn-text" onClick={() => setAuthOpen(true)}>
+                        Sign in to post &rarr;
+                      </button>
+                    )}
+                  </div>
+                  <div className="form-grid">
+                    <div className="form-field">
+                      <label>City</label>
+                      <input value={revCity} onChange={(e) => setRevCity(e.target.value)} />
+                    </div>
+                    <div className="form-field">
+                      <label>Rating</label>
+                      <select value={revRating} onChange={(e) => setRevRating(Number(e.target.value))}>
+                        {[5, 4, 3, 2, 1].map((n) => (
+                          <option key={n} value={n}>
+                            {n} Stars
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="form-field full">
+                      <label>Your Feedback</label>
+                      <input
+                        value={revQuote}
+                        onChange={(e) => setRevQuote(e.target.value)}
+                        placeholder="Write how your Aayush Fashion piece felt..."
+                        required
+                      />
+                    </div>
+                  </div>
+                  <button className="btn btn-primary btn-sm" style={{ marginTop: "0.9rem" }} type="submit">
+                    {user ? "Post Review to DB" : "Sign In & Post"}
+                  </button>
+                </form>
+              </div>
+            </section>
+
+            {/* Newsletter */}
+            <section className="section" id="newsletter">
+              <div className="container">
+                <div className="newsletter-card">
+                  <div>
+                    <p className="eyebrow">The Aayush Journal</p>
+                    <h2 className="section-title">Join the Private List</h2>
+                    <p className="section-subtitle">
+                      Early access to drops and 10% off your first demo order with code{" "}
+                      <strong>WELCOME10</strong>.
+                    </p>
+                  </div>
+                  <form onSubmit={submitNewsletter}>
+                    <div className="newsletter-input-wrap">
+                      <input
+                        type="email"
+                        value={nlEmail}
+                        onChange={(e) => setNlEmail(e.target.value)}
+                        placeholder="Enter your email address"
+                        required
+                      />
+                      <button className="btn btn-primary" type="submit">
+                        Subscribe
+                      </button>
+                    </div>
+                    <p className={`newsletter-note ${nlMsg.cls}`}>{nlMsg.text}</p>
+                  </form>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+      </main>
+
+      <footer className="site-footer">
+        <div className="container footer-grid">
+          <div>
+            <div className="brand-logo">
+              <span className="brand-mark">Aayush</span>
+              <span className="brand-sub">FASHION</span>
+            </div>
+            <p className="footer-desc">
+              Full-stack editorial fashion storefront built with React (Vite), Framer Motion,
+              Express REST APIs, and persistent MongoDB Atlas storage.
+            </p>
+          </div>
+          <div>
+            <h3 className="footer-heading">Departments</h3>
+            <ul className="footer-links">
+              {["Men", "Women", "Kids", "Footwear", "Accessories"].map((c) => (
+                <li key={c}>
+                  <button onClick={() => jumpCategory(c)}>{c}</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <h3 className="footer-heading">Account</h3>
+            <ul className="footer-links">
+              <li>
+                <button onClick={() => setView("orders")}>Order Tracking</button>
+              </li>
+              <li>
+                <button onClick={() => setAuthOpen(true)}>Sign In / Register</button>
+              </li>
+              <li>
+                <button onClick={() => setCartOpen(true)}>Shopping Bag</button>
+              </li>
+              <li>
+                <button onClick={() => setWishOpen(true)}>Saved Wishlist</button>
+              </li>
+            </ul>
+          </div>
+          <div>
+            <h3 className="footer-heading">Demo Accounts</h3>
+            <ul className="footer-links footer-contact">
+              <li>Customer: demo@aayushfashion.com</li>
+              <li>Pass: Demo@1234</li>
+              <li style={{ marginTop: "0.4rem" }}>Admin: admin@aayushfashion.com</li>
+              <li>Pass: Admin@1234</li>
+            </ul>
+          </div>
+        </div>
+        <div className="container footer-bottom">
+          <p>&copy; 2026 Aayush Fashion. React + Express + MongoDB Atlas Full-Stack Showcase.</p>
+          <p className="demo-pill">Demo Payments Only &mdash; Real MongoDB Atlas Persistence</p>
+        </div>
+      </footer>
+
+      {/* Overlays */}
+      <CartDrawer
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        cart={cart}
+        onUpdateQty={updateCartQty}
+        onRemove={removeFromCart}
+        promoCode={promoCode}
+        promoRateOverride={promoRate || undefined}
+        onApplyPromo={handleApplyPromo}
+        onCheckout={() => {
+          setCartOpen(false);
+          setCheckoutOpen(true);
+        }}
+      />
+      <WishlistDrawer
+        open={wishOpen}
+        onClose={() => setWishOpen(false)}
+        items={wishlist}
+        onRemove={toggleWishlist}
+        onMoveToCart={(p) => {
+          addToCart(p, p.sizes?.[0], 1);
+          setWishlist((prev) => prev.filter((x) => x.id !== p.id));
+        }}
+      />
+      <QuickViewModal
+        product={quickProduct}
+        onClose={() => setQuickProduct(null)}
+        wishlisted={quickProduct ? wishlist.some((w) => w.id === quickProduct.id) : false}
+        onToggleWishlist={toggleWishlist}
+        onAddToCart={(p, sz, qty) => {
+          addToCart(p, sz, qty);
+          setCartOpen(true);
+        }}
+      />
+      <AuthModal
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        onAuthSuccess={(u) => {
+          setUser(u);
+          showToast(`Welcome, ${u.name}!`);
+        }}
+      />
+      <CheckoutModal
+        open={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        cart={cart}
+        promoCode={promoCode}
+        user={user}
+        onOrderCreated={() => {
+          setCart([]);
+          setPromoCode("");
+          loadStorefront();
+        }}
+        onViewOrders={() => setView("orders")}
+      />
+
+      <AnimatePresence>
+        {showTop && (
+          <motion.button
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="back-to-top"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            aria-label="Back to top"
+          >
+            <ChevronUp size={20} />
+          </motion.button>
+        )}
+      </AnimatePresence>
+
+      <Chatbot
+        onQuickView={setQuickProduct}
+        onJumpCategory={jumpCategory}
+        onApplyPromo={handleApplyPromo}
+        onNavigate={(v) => setView(v)}
+      />
+
+      <div className="toast-container" aria-live="polite">
+        <AnimatePresence>
+          {toasts.map((t) => (
+            <motion.div
+              key={t.id}
+              initial={{ opacity: 0, y: 14, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.94 }}
+              className="toast"
+            >
+              {t.text}
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+    </>
+  );
+}

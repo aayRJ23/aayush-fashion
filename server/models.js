@@ -1,0 +1,114 @@
+const mongoose = require("mongoose");
+
+const userSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    passwordHash: { type: String, required: true },
+    role: { type: String, enum: ["customer", "admin"], default: "customer" }
+  },
+  { timestamps: true }
+);
+
+const productSchema = new mongoose.Schema(
+  {
+    code: { type: String, required: true, unique: true, index: true },
+    name: { type: String, required: true, trim: true },
+    category: {
+      type: String,
+      required: true,
+      enum: ["Men", "Women", "Kids", "Footwear", "Accessories"],
+      index: true
+    },
+    price: { type: Number, required: true, min: 1 },
+    originalPrice: { type: Number, default: null },
+    rating: { type: Number, default: 4.8 },
+    reviews: { type: Number, default: 12 },
+    image: { type: String, required: true },
+    imgPos: { type: String, default: "center center" },
+    badge: { type: String, default: null },
+    isNewArrival: { type: Boolean, default: false },
+    isOffer: { type: Boolean, default: false },
+    sizes: { type: [String], default: ["S", "M", "L", "XL"] },
+    color: { type: String, default: "Classic" },
+    colorHex: { type: String, default: "#161412" },
+    description: { type: String, default: "" },
+    stock: { type: Number, default: 25, min: 0 }
+  },
+  { timestamps: true }
+);
+
+const orderItemSchema = new mongoose.Schema(
+  {
+    productId: { type: String, required: true },
+    name: { type: String, required: true },
+    image: { type: String, required: true },
+    size: { type: String, default: "One Size" },
+    quantity: { type: Number, required: true, min: 1 },
+    unitPrice: { type: Number, required: true }
+  },
+  { _id: false }
+);
+
+const orderSchema = new mongoose.Schema(
+  {
+    orderCode: { type: String, required: true, unique: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    customerName: { type: String, required: true },
+    customerEmail: { type: String, required: true, lowercase: true },
+    customerPhone: { type: String, required: true },
+    shippingCity: { type: String, required: true },
+    shippingAddress: { type: String, required: true },
+    paymentMethod: { type: String, enum: ["card", "upi", "cod"], default: "card" },
+    promoCode: { type: String, default: null },
+    subtotal: { type: Number, required: true },
+    discount: { type: Number, default: 0 },
+    shippingFee: { type: Number, default: 0 },
+    total: { type: Number, required: true },
+    status: {
+      type: String,
+      enum: ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"],
+      default: "Placed"
+    },
+    items: { type: [orderItemSchema], default: [] }
+  },
+  { timestamps: true }
+);
+
+const reviewSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    name: { type: String, required: true },
+    city: { type: String, default: "India" },
+    productName: { type: String, default: "Aayush Collection" },
+    rating: { type: Number, required: true, min: 1, max: 5 },
+    quote: { type: String, required: true }
+  },
+  { timestamps: true }
+);
+
+const newsletterSchema = new mongoose.Schema(
+  {
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true }
+  },
+  { timestamps: true }
+);
+
+const promoSchema = new mongoose.Schema(
+  {
+    code: { type: String, required: true, unique: true, uppercase: true, trim: true },
+    discountPercent: { type: Number, required: true, min: 1, max: 80 },
+    label: { type: String, default: "Seasonal Privilege" },
+    active: { type: Boolean, default: true }
+  },
+  { timestamps: true }
+);
+
+module.exports = {
+  User: mongoose.model("User", userSchema),
+  Product: mongoose.model("Product", productSchema),
+  Order: mongoose.model("Order", orderSchema),
+  Review: mongoose.model("Review", reviewSchema),
+  Newsletter: mongoose.model("Newsletter", newsletterSchema),
+  PromoCode: mongoose.model("PromoCode", promoSchema)
+};
