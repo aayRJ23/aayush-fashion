@@ -724,3 +724,10 @@ const CUSTOMER_REVIEWS = [
     quote: "Substantial leather quality, zero break-in discomfort, and an effortlessly classic silhouette. Easily my favorite footwear purchase this year."
   }
 ];
+
+module.exports = {
+  STORE_HERO_SLIDES,
+  STORE_CATEGORIES,
+  PRODUCTS,
+  CUSTOMER_REVIEWS
+};

@@ -59,6 +59,8 @@ flowchart LR
 
 ```text
 aayush-fashion/
+├── assets/
+│   └── images/              # 39 visually verified fashion product & editorial photos
 ├── client/                  # React 19 + Vite + Framer Motion frontend
 │   ├── src/
 │   │   ├── components/
@@ -75,15 +77,20 @@ aayush-fashion/
 │   │   └── styles.css       # Light/Dark luxury design system
 │   ├── index.html
 │   └── vite.config.js
-├── server/                  # Express + Mongoose backend
-│   ├── models.js            # User, Product, Order, Review, Newsletter, PromoCode
-│   ├── db.js                # Atlas connection, scrypt hashing, JWT & auto-seed
-│   ├── seedData.js          # Seed loader for initial catalog
-│   ├── index.js             # REST APIs + SPA static hosting
-│   └── .env.example         # Environment variables template
-├── images/                  # 39 visually verified fashion photos
+├── server/                  # Node.js + Express + Mongoose backend
+│   ├── config/
+│   │   └── db.js            # Atlas connection, scrypt hashing, JWT & auto-seed
+│   ├── models/
+│   │   └── index.js         # User, Product, Order, Review, Newsletter, PromoCode
+│   ├── seed/
+│   │   └── catalog.js       # 34 curated products, hero slides, categories & reviews
+│   ├── .env.example         # Environment variables template
+│   ├── index.js             # Express REST APIs + SPA static hosting
+│   └── package.json
 ├── .gitignore
-├── package.json
+├── LICENSE                  # MIT License
+├── package.json             # Root monorepo scripts
+├── render.yaml              # Render one-click deployment blueprint
 └── README.md
 ```
 
@@ -116,7 +123,7 @@ npm --prefix client install
 npm run build   # Builds React frontend into client/dist
 npm start       # Starts Express API + serves React app at http://127.0.0.1:5000
 ```
-On first startup against an empty database, `server/db.js` automatically seeds **34 products**, **4 reviews**, **2 promo codes**, **2 sample orders**, and the **demo accounts**.
+On first startup against an empty database, `server/config/db.js` automatically seeds **34 products**, **4 reviews**, **2 promo codes**, **2 sample orders**, and the **demo accounts**.
 
 For active frontend development with hot reload:
 ```bash
@@ -180,4 +187,4 @@ Passionate about crafting clean, animated, user-first web experiences using **Re
 ---
 
 ## 📄 License
-Built as a portfolio / showcase project. Feel free to explore, fork, and adapt!
+Licensed under the [MIT License](LICENSE). Built as a portfolio / showcase project — feel free to explore, fork, and adapt!

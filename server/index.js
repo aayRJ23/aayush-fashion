@@ -16,8 +16,8 @@ const {
   serializeProduct,
   serializeOrder,
   serializeReview
-} = require("./db");
-const { loadSeedData } = require("./seedData");
+} = require("./config/db");
+const { STORE_HERO_SLIDES, STORE_CATEGORIES } = require("./seed/catalog");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -69,7 +69,7 @@ const requireAdmin = (req, res, next) => {
 app.use(authOptional);
 
 // Static verified photography
-app.use("/images", express.static(path.join(__dirname, "..", "images"), { maxAge: "7d" }));
+app.use("/images", express.static(path.join(__dirname, "..", "assets", "images"), { maxAge: "7d" }));
 
 // Health & storefront meta
 app.get("/api/health", async (_req, res) => {
@@ -84,7 +84,6 @@ app.get("/api/health", async (_req, res) => {
 });
 
 app.get("/api/storefront", async (_req, res) => {
-  const { STORE_HERO_SLIDES, STORE_CATEGORIES } = loadSeedData();
   const agg = await Product.aggregate([{ $group: { _id: "$category", count: { $sum: 1 } } }]);
   const map = Object.fromEntries(agg.map((a) => [a._id, a.count]));
   res.json({

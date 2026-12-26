@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const mongoose = require("mongoose");
-const { User, Product, Order, Review, PromoCode } = require("./models");
-const { loadSeedData } = require("./seedData");
+const { User, Product, Order, Review, PromoCode } = require("../models");
+const { PRODUCTS, CUSTOMER_REVIEWS } = require("../seed/catalog");
 
 const JWT_SECRET =
   process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 24
@@ -118,8 +118,6 @@ function serializeReview(doc) {
 }
 
 async function seedIfEmpty() {
-  const { PRODUCTS, CUSTOMER_REVIEWS } = loadSeedData();
-
   if ((await Product.countDocuments()) === 0) {
     await Product.insertMany(
       PRODUCTS.map((p) => ({
