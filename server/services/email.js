@@ -1,55 +1,146 @@
-// Optional transactional email service using Resend HTTP API (zero extra dependencies).
-// Set RESEND_API_KEY (and optional EMAIL_FROM) in server/.env to deliver real emails.
+// Unified Transactional Email Service
+// Priority: 1) Free Gmail SMTP App Password (nodemailer)  2) Resend HTTP API  3) Graceful log queue
 
+const SMTP_HOST = () => String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
+const SMTP_PORT = () => Number(process.env.SMTP_PORT || 465);
+const SMTP_USER = () => String(process.env.SMTP_USER || "").trim();
+const SMTP_PASS = () => String(process.env.SMTP_PASS || "").replace(/\s+/g, "").trim();
 const RESEND_API_KEY = () => String(process.env.RESEND_API_KEY || "").trim();
-const EMAIL_FROM = () => String(process.env.EMAIL_FROM || "Aayush Fashion <onboarding@resend.dev>").trim();
+const EMAIL_FROM = () =>
+  String(
+    process.env.EMAIL_FROM ||
+      (SMTP_USER() ? `Aayush Fashion <${SMTP_USER()}>` : "Aayush Fashion <onboarding@resend.dev>")
+  ).trim();
+
+function isEmailConfigured() {
+  return Boolean((SMTP_USER() && SMTP_PASS()) || RESEND_API_KEY());
+}
+
+function getEmailProvider() {
+  if (SMTP_USER() && SMTP_PASS()) return "gmail-smtp";
+  if (RESEND_API_KEY()) return "resend";
+  return "none";
+}
+
+let cachedTransporter = null;
+let cachedTransporterKey = "";
+
+function getSmtpTransporter() {
+  const user = SMTP_USER();
+  const pass = SMTP_PASS();
+  const host = SMTP_HOST();
+  const port = SMTP_PORT();
+  const key = `${host}:${port}:${user}:${pass.slice(0, 4)}`;
+  if (cachedTransporter && cachedTransporterKey === key) return cachedTransporter;
+
+  // Lazy-require so unit tests run cleanly even before SMTP is configured
+  const nodemailer = require("nodemailer");
+  cachedTransporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass }
+  });
+  cachedTransporterKey = key;
+  return cachedTransporter;
+}
 
 async function sendEmail({ to, subject, html, text }) {
-  const key = RESEND_API_KEY();
-  if (!key) {
-    return {
-      sent: false,
-      provider: "none",
-      status: `Queued for ${to} (configure RESEND_API_KEY to enable live email delivery).`
-    };
-  }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
+  // 1. Free Gmail SMTP App Password (works for any recipient email, ~500/day free!)
+  if (SMTP_USER() && SMTP_PASS()) {
+    try {
+      const transporter = getSmtpTransporter();
+      const info = await transporter.sendMail({
         from: EMAIL_FROM(),
-        to: [to],
+        to,
         subject,
         html,
         text
-      })
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
+      });
+      return {
+        sent: true,
+        provider: "gmail-smtp",
+        messageId: info.messageId || null,
+        status: `Delivered via Gmail SMTP (${info.messageId || "ok"}).`
+      };
+    } catch (err) {
+      return {
+        sent: false,
+        provider: "gmail-smtp",
+        status: `SMTP delivery failed: ${err.message}`
+      };
+    }
+  }
+
+  // 2. Resend HTTP API fallback (3,000/mo free)
+  const key = RESEND_API_KEY();
+  if (key) {
+    try {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          from: EMAIL_FROM(),
+          to: [to],
+          subject,
+          html,
+          text
+        })
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        return {
+          sent: false,
+          provider: "resend",
+          status: `Email delivery failed (${res.status}): ${errText.slice(0, 120)}`
+        };
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        sent: true,
+        provider: "resend",
+        messageId: data.id || null,
+        status: `Delivered via Resend (${data.id || "ok"}).`
+      };
+    } catch (err) {
       return {
         sent: false,
         provider: "resend",
-        status: `Email delivery failed (${res.status}): ${errText.slice(0, 120)}`
+        status: `Email error: ${err.message}`
       };
     }
-    const data = await res.json().catch(() => ({}));
-    return {
-      sent: true,
-      provider: "resend",
-      messageId: data.id || null,
-      status: `Delivered via Resend (${data.id || "ok"}).`
-    };
-  } catch (err) {
-    return {
-      sent: false,
-      provider: "resend",
-      status: `Email error: ${err.message}`
-    };
   }
+
+  return {
+    sent: false,
+    provider: "none",
+    status: `Queued for ${to} (configure SMTP_USER + SMTP_PASS or RESEND_API_KEY for live delivery).`
+  };
+}
+
+async function sendOtpEmail(to, code, ttlMinutes = 5) {
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;max-width:460px;margin:0 auto;background:#faf8f5;padding:32px;border:1px solid #e6dfd4;border-radius:14px;color:#161412">
+      <div style="font-family:Georgia,serif;font-size:22px;letter-spacing:0.14em;margin-bottom:18px">
+        AAYUSH <span style="color:#a67c46">FASHION</span>
+      </div>
+      <p style="font-size:14px;color:#6b6259;margin:0 0 18px">Your one-time verification code to sign in:</p>
+      <div style="background:#161412;color:#d4ad75;font-size:32px;font-weight:700;letter-spacing:0.32em;text-align:center;padding:18px 12px;border-radius:10px;margin-bottom:18px">
+        ${code}
+      </div>
+      <p style="font-size:13px;color:#6b6259;margin:0 0 8px">This code expires in <strong>${ttlMinutes} minutes</strong>. Never share it with anyone.</p>
+      <p style="font-size:11px;color:#8f857b;margin:0">If you didn't request this code, you can safely ignore this email.</p>
+    </div>
+  `;
+  return sendEmail({
+    to,
+    subject: `${code} is your Aayush Fashion sign-in code`,
+    html,
+    text: `Your Aayush Fashion sign-in OTP is ${code}. It expires in ${ttlMinutes} minutes.`
+  });
 }
 
 async function sendOrderConfirmationEmail(order) {
@@ -102,7 +193,10 @@ async function sendProductAlertEmail(alert, product, oldPrice) {
 }
 
 module.exports = {
+  isEmailConfigured,
+  getEmailProvider,
   sendEmail,
+  sendOtpEmail,
   sendOrderConfirmationEmail,
   sendProductAlertEmail
 };

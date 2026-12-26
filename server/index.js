@@ -14,7 +14,8 @@ const {
   Newsletter,
   PromoCode,
   PriceStockAlert,
-  IdempotencyKey
+  IdempotencyKey,
+  OtpCode
 } = require("./models");
 const {
   connectDB,
@@ -28,7 +29,21 @@ const {
 } = require("./config/db");
 const { STORE_HERO_SLIDES, STORE_CATEGORIES } = require("./seed/catalog");
 const { FREE_SHIPPING_THRESHOLD, SHIPPING_FEE, computeOrderTotals } = require("./services/pricing");
-const { sendOrderConfirmationEmail, sendProductAlertEmail } = require("./services/email");
+const {
+  isEmailConfigured,
+  getEmailProvider,
+  sendOtpEmail,
+  sendOrderConfirmationEmail,
+  sendProductAlertEmail
+} = require("./services/email");
+const {
+  OTP_TTL_SECONDS,
+  OTP_COOLDOWN_SECONDS,
+  OTP_MAX_ATTEMPTS,
+  generateOtpCode,
+  hashOtpCode,
+  verifyOtpHash
+} = require("./services/otp");
 const {
   securityHeaders,
   sanitizeBody,
@@ -224,6 +239,7 @@ async function checkAndTriggerAlerts(productDoc, oldPrice, oldStock) {
 
 const apiLimiter = createRateLimiter({ windowMs: 60_000, max: 180, message: "Rate limit exceeded. Try again shortly." });
 const authLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: "Too many auth attempts. Please wait a minute." });
+const otpLimiter = createRateLimiter({ windowMs: 5 * 60_000, max: 10, message: "Too many OTP requests. Please wait a few minutes." });
 const aiLimiter = createRateLimiter({ windowMs: 60_000, max: 35, message: "AI request limit reached. Please pause for a moment." });
 
 app.use(securityHeaders);
@@ -411,7 +427,111 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
 
 app.get("/api/auth/config", (_req, res) => {
   const googleClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
-  res.json({ googleConfigured: Boolean(googleClientId), googleClientId: googleClientId || null });
+  res.json({
+    googleConfigured: Boolean(googleClientId),
+    googleClientId: googleClientId || null,
+    otpEmailConfigured: isEmailConfigured(),
+    emailProvider: getEmailProvider()
+  });
+});
+
+app.post("/api/auth/otp/send", otpLimiter, async (req, res) => {
+  const email = validateEmail(req.body?.email);
+  if (!email) return res.status(400).json({ error: "Please enter a valid email address." });
+
+  if (!isEmailConfigured()) {
+    return res.status(503).json({
+      error: "Email OTP is almost ready — add Gmail SMTP_USER & SMTP_PASS (free App Password) or RESEND_API_KEY in server/.env."
+    });
+  }
+
+  const existing = await OtpCode.findOne({ email }).sort({ createdAt: -1 }).lean();
+  if (existing?.lastSentAt) {
+    const elapsedSec = Math.floor((Date.now() - new Date(existing.lastSentAt).getTime()) / 1000);
+    if (elapsedSec < OTP_COOLDOWN_SECONDS) {
+      const wait = OTP_COOLDOWN_SECONDS - elapsedSec;
+      return res.status(429).json({
+        error: `Please wait ${wait}s before requesting another OTP.`,
+        retryAfterSeconds: wait
+      });
+    }
+  }
+
+  const code = generateOtpCode();
+  const codeHash = hashOtpCode(email, code);
+  const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+
+  await OtpCode.deleteMany({ email });
+  await OtpCode.create({
+    email,
+    codeHash,
+    attempts: 0,
+    lastSentAt: new Date(),
+    expiresAt
+  });
+
+  const emailRes = await sendOtpEmail(email, code, Math.round(OTP_TTL_SECONDS / 60));
+  if (!emailRes.sent) {
+    await OtpCode.deleteMany({ email });
+    return res.status(502).json({ error: `Could not send OTP email: ${emailRes.status}` });
+  }
+
+  res.json({
+    ok: true,
+    provider: emailRes.provider,
+    cooldownSeconds: OTP_COOLDOWN_SECONDS,
+    expiresInSeconds: OTP_TTL_SECONDS,
+    message: `A 6-digit verification code has been sent to ${email}.`
+  });
+});
+
+app.post("/api/auth/otp/verify", authLimiter, async (req, res) => {
+  const email = validateEmail(req.body?.email);
+  const code = String(req.body?.code || "").trim();
+  if (!email) return res.status(400).json({ error: "Please enter a valid email address." });
+  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: "Please enter the 6-digit OTP code." });
+
+  const record = await OtpCode.findOne({ email }).sort({ createdAt: -1 });
+  if (!record || new Date(record.expiresAt).getTime() < Date.now()) {
+    return res.status(400).json({ error: "OTP expired or not found. Please request a new code." });
+  }
+
+  if (record.attempts >= OTP_MAX_ATTEMPTS) {
+    await OtpCode.deleteMany({ email });
+    return res.status(429).json({ error: "Too many incorrect attempts. Please request a new OTP." });
+  }
+
+  const match = verifyOtpHash(email, code, record.codeHash);
+  if (!match) {
+    record.attempts += 1;
+    await record.save();
+    const left = Math.max(0, OTP_MAX_ATTEMPTS - record.attempts);
+    if (left === 0) {
+      await OtpCode.deleteMany({ email });
+      return res.status(429).json({ error: "Maximum attempts reached. Please request a new OTP." });
+    }
+    return res.status(400).json({ error: `Incorrect OTP code. ${left} attempt(s) remaining.` });
+  }
+
+  // Consume OTP immediately so it cannot be replayed
+  await OtpCode.deleteMany({ email });
+
+  let user = await User.findOne({ email });
+  if (!user) {
+    const defaultName = email.split("@")[0].replace(/[._-]+/g, " ");
+    user = await User.create({
+      name: defaultName.charAt(0).toUpperCase() + defaultName.slice(1).slice(0, 60),
+      email,
+      passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
+      role: "customer"
+    });
+  }
+
+  const token = signToken({ sub: String(user._id), role: user.role });
+  res.json({
+    token,
+    user: { id: String(user._id), name: user.name, email: user.email, role: user.role }
+  });
 });
 
 app.post("/api/auth/google", authLimiter, async (req, res) => {

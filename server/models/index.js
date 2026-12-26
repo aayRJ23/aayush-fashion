@@ -146,6 +146,17 @@ const idempotencySchema = new mongoose.Schema(
   { versionKey: false }
 );
 
+const otpSchema = new mongoose.Schema(
+  {
+    email: { type: String, required: true, lowercase: true, trim: true, index: true },
+    codeHash: { type: String, required: true },
+    attempts: { type: Number, default: 0 },
+    lastSentAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date, required: true, expires: 0 }
+  },
+  { timestamps: true }
+);
+
 module.exports = {
   User: mongoose.model("User", userSchema),
   Product: mongoose.model("Product", productSchema),
@@ -154,5 +165,6 @@ module.exports = {
   Newsletter: mongoose.model("Newsletter", newsletterSchema),
   PromoCode: mongoose.model("PromoCode", promoSchema),
   PriceStockAlert: mongoose.model("PriceStockAlert", alertSchema),
-  IdempotencyKey: mongoose.model("IdempotencyKey", idempotencySchema)
+  IdempotencyKey: mongoose.model("IdempotencyKey", idempotencySchema),
+  OtpCode: mongoose.model("OtpCode", otpSchema)
 };

@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { computeOrderTotals, FREE_SHIPPING_THRESHOLD, SHIPPING_FEE } = require("../services/pricing");
 const { sendEmail } = require("../services/email");
+const { generateOtpCode, hashOtpCode, verifyOtpHash } = require("../services/otp");
 const {
   stripDangerousKeys,
   createRateLimiter,
@@ -211,4 +212,17 @@ test("sendEmail degrades gracefully when RESEND_API_KEY is unset", async () => {
   assert.equal(res.sent, false);
   assert.equal(res.provider, "none");
   if (prev !== undefined) process.env.RESEND_API_KEY = prev;
+});
+
+test("OTP helpers generate 6-digit codes and verify HMAC hashes safely", () => {
+  const code = generateOtpCode();
+  assert.match(code, /^\d{6}$/);
+
+  const hash = hashOtpCode("User@Example.com", code, "test-secret");
+  assert.equal(hash.length, 64);
+  assert.notEqual(hash, code);
+
+  assert.equal(verifyOtpHash("user@example.com", code, hash, "test-secret"), true);
+  assert.equal(verifyOtpHash("user@example.com", "000000", hash, "test-secret"), false);
+  assert.equal(verifyOtpHash("other@example.com", code, hash, "test-secret"), false);
 });

@@ -609,8 +609,16 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [infoMsg, setInfoMsg] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
   const [googleNotice, setGoogleNotice] = useState(false);
-  const [googleCfg, setGoogleCfg] = useState({ googleConfigured: false, googleClientId: null });
+  const [googleCfg, setGoogleCfg] = useState({
+    googleConfigured: false,
+    googleClientId: null,
+    otpEmailConfigured: false
+  });
   const [loading, setLoading] = useState(false);
   const googleBtnRef = React.useRef(null);
 
@@ -618,11 +626,22 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
     if (open) {
       setGoogleNotice(false);
       setError("");
+      setInfoMsg("");
+      setOtpCode("");
+      setOtpSent(false);
       apiRequest("/api/auth/config")
         .then((cfg) => setGoogleCfg(cfg))
-        .catch(() => setGoogleCfg({ googleConfigured: false, googleClientId: null }));
+        .catch(() =>
+          setGoogleCfg({ googleConfigured: false, googleClientId: null, otpEmailConfigured: false })
+        );
     }
   }, [open]);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const t = setTimeout(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [otpCooldown]);
 
   // Dynamically render official Google Identity Services button when GOOGLE_CLIENT_ID is configured
   useEffect(() => {
@@ -674,6 +693,45 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
     script.onload = initGSI;
     document.body.appendChild(script);
   }, [open, googleCfg, onAuthSuccess, onClose]);
+
+  const sendOtp = async (e) => {
+    e?.preventDefault();
+    setError("");
+    setInfoMsg("");
+    setLoading(true);
+    try {
+      const data = await apiRequest("/api/auth/otp/send", {
+        method: "POST",
+        body: { email }
+      });
+      setOtpSent(true);
+      setOtpCooldown(data.cooldownSeconds || 60);
+      setInfoMsg(data.message || "6-digit code sent to your email.");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtp = async (e) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const data = await apiRequest("/api/auth/otp/verify", {
+        method: "POST",
+        body: { email, code: otpCode.trim() }
+      });
+      setToken(data.token);
+      onAuthSuccess(data.user);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -728,44 +786,136 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
               </button>
               <p className="eyebrow">Aayush Account</p>
               <h2 className="modal-title">
-                {mode === "login" ? "Welcome Back" : "Create Account"}
+                {mode === "login"
+                  ? "Welcome Back"
+                  : mode === "register"
+                  ? "Create Account"
+                  : "Sign In with OTP"}
               </h2>
 
               <div className="auth-tabs">
                 <button
                   className={`auth-tab ${mode === "login" ? "active" : ""}`}
-                  onClick={() => setMode("login")}
+                  onClick={() => {
+                    setMode("login");
+                    setError("");
+                    setInfoMsg("");
+                  }}
                 >
                   Sign In
                 </button>
                 <button
                   className={`auth-tab ${mode === "register" ? "active" : ""}`}
-                  onClick={() => setMode("register")}
+                  onClick={() => {
+                    setMode("register");
+                    setError("");
+                    setInfoMsg("");
+                  }}
                 >
                   Register
                 </button>
+                <button
+                  className={`auth-tab ${mode === "otp" ? "active" : ""}`}
+                  onClick={() => {
+                    setMode("otp");
+                    setError("");
+                    setInfoMsg("");
+                    setOtpSent(false);
+                    setOtpCode("");
+                  }}
+                >
+                  Email OTP
+                </button>
               </div>
 
-              <form onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
-                {mode === "register" && (
+              {mode === "otp" ? (
+                <form
+                  onSubmit={otpSent ? verifyOtp : sendOtp}
+                  style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}
+                >
                   <div className="form-field">
-                    <label>Full Name</label>
-                    <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Aarav Kapoor" required />
+                    <label>Email Address</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@gmail.com"
+                      required
+                      disabled={otpSent}
+                    />
                   </div>
-                )}
-                <div className="form-field">
-                  <label>Email Address</label>
-                  <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required />
-                </div>
-                <div className="form-field">
-                  <label>Password</label>
-                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
-                </div>
-                {error && <p className="form-error">{error}</p>}
-                <button className="btn btn-primary btn-block" type="submit" disabled={loading}>
-                  {loading ? "Please wait..." : mode === "login" ? "Sign In" : "Create Account"}
-                </button>
-              </form>
+                  {otpSent && (
+                    <div className="form-field">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <label>6-Digit Verification Code</label>
+                        <button
+                          type="button"
+                          className="btn-text"
+                          style={{ fontSize: "0.74rem" }}
+                          onClick={() => {
+                            setOtpSent(false);
+                            setOtpCode("");
+                            setInfoMsg("");
+                          }}
+                        >
+                          Change email
+                        </button>
+                      </div>
+                      <input
+                        className="otp-code-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        pattern="\d{6}"
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                        placeholder="• • • • • •"
+                        required
+                      />
+                    </div>
+                  )}
+                  {infoMsg && <p className="otp-info-note">{infoMsg}</p>}
+                  {error && <p className="form-error">{error}</p>}
+                  <button className="btn btn-primary btn-block" type="submit" disabled={loading}>
+                    {loading
+                      ? "Please wait..."
+                      : otpSent
+                      ? "Verify & Sign In"
+                      : "Send 6-Digit OTP"}
+                  </button>
+                  {otpSent && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm btn-block"
+                      disabled={otpCooldown > 0 || loading}
+                      onClick={sendOtp}
+                    >
+                      {otpCooldown > 0 ? `Resend OTP in ${otpCooldown}s` : "Resend OTP"}
+                    </button>
+                  )}
+                </form>
+              ) : (
+                <form onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+                  {mode === "register" && (
+                    <div className="form-field">
+                      <label>Full Name</label>
+                      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Aarav Kapoor" required />
+                    </div>
+                  )}
+                  <div className="form-field">
+                    <label>Email Address</label>
+                    <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" required />
+                  </div>
+                  <div className="form-field">
+                    <label>Password</label>
+                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
+                  </div>
+                  {error && <p className="form-error">{error}</p>}
+                  <button className="btn btn-primary btn-block" type="submit" disabled={loading}>
+                    {loading ? "Please wait..." : mode === "login" ? "Sign In" : "Create Account"}
+                  </button>
+                </form>
+              )}
 
               <div className="auth-divider">
                 <span>or</span>
