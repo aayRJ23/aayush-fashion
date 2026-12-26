@@ -896,7 +896,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
               <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.5rem", marginBottom: "0.9rem" }}>
                 Create Live Promo Code (Stored in MongoDB Atlas)
               </h3>
-              <div className="form-grid" style={{ gridTemplateColumns: "1fr 140px 1.2fr auto", alignItems: "end" }}>
+              <div className="promo-create-grid">
                 <div className="form-field">
                   <label>Code</label>
                   <input required value={promoForm.code} onChange={(e) => setPromoForm({ ...promoForm, code: e.target.value.toUpperCase() })} placeholder="FESTIVE25" />
