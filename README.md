@@ -1,5 +1,8 @@
 # Aayush Fashion — Full-Stack Luxury Clothing Store & Admin Studio
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-aayush--fashion.onrender.com-a67c46?style=for-the-badge&logo=render&logoColor=white)](https://aayush-fashion.onrender.com)
+[![GitHub Repo](https://img.shields.io/badge/GitHub-aayRJ23/aayush--fashion-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/aayRJ23/aayush-fashion)
+
 ![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=flat-square&logo=vite&logoColor=white)
 ![Framer Motion](https://img.shields.io/badge/Framer_Motion-12-0055FF?style=flat-square&logo=framer&logoColor=white)
