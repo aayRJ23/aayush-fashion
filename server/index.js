@@ -766,8 +766,9 @@ if (fs.existsSync(CLIENT_DIST)) {
 
 connectDB()
   .then(() => {
-    app.listen(PORT, "127.0.0.1", () => {
-      console.log(`Aayush Fashion API & App running at http://127.0.0.1:${PORT} (MongoDB Atlas)`);
+    const HOST = process.env.HOST || "0.0.0.0";
+    app.listen(PORT, HOST, () => {
+      console.log(`Aayush Fashion API & App running at http://127.0.0.1:${PORT} (bind ${HOST}, MongoDB Atlas)`);
     });
   })
   .catch((err) => {

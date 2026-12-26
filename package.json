@@ -5,6 +5,7 @@
   "description": "Aayush Fashion — Full-Stack React + Express + SQLite Luxury Clothing Store",
   "scripts": {
     "build": "npm --prefix client run build",
+    "render-build": "npm --prefix server install && npm --prefix client install && npm --prefix client run build",
     "start": "node server/index.js",
     "server": "node --watch server/index.js",
     "client": "npm --prefix client run dev"
