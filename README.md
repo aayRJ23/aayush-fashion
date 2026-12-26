@@ -90,7 +90,7 @@ aayush-fashion/
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/<your-username>/aayush-fashion.git
+git clone https://github.com/aayRJ23/aayush-fashion.git
 cd aayush-fashion
 ```
 
@@ -171,7 +171,7 @@ npm run client
 
 ## 👨‍💻 Author
 
-**Aayush** — Full-Stack Developer  
+**Aayush Raj** ([@aayRJ23](https://github.com/aayRJ23)) — Full-Stack Developer  
 Passionate about crafting clean, animated, user-first web experiences using **React**, **Node.js**, **Express**, and **MongoDB**.
 
 ---
