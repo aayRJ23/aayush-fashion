@@ -10,7 +10,7 @@
 ![Express](https://img.shields.io/badge/Express-4-000000?style=flat-square&logo=express&logoColor=white)
 ![MongoDB Atlas](https://img.shields.io/badge/MongoDB_Atlas-Mongoose-47A248?style=flat-square&logo=mongodb&logoColor=white)
 
-> **Aayush Fashion** is a modern, full-stack editorial clothing store inspired by luxury fashion houses — featuring a **React + Framer Motion** storefront, **Express REST API**, **MongoDB Atlas** cloud persistence, an **animated live-database concierge chatbot**, **customer order tracking**, and a **7-module Executive Admin Studio Dashboard**.
+> **Aayush Fashion** is a modern, full-stack luxury clothing store featuring a **React 19 + Framer Motion** storefront, **Express REST API**, **MongoDB Atlas** cloud persistence, a **Gemini AI Personal Stylist (Function Calling + multi-model fallback)**, **Visual Search ("Shop by Photo")**, **AI Outfit Builder**, **Smart Size Recommender**, **real-time SSE order updates**, **side-by-side product compare**, **branded Tax Invoice PDF with QR tracking**, **Razorpay test checkout**, and an **Executive Admin Studio with AI Business Copilot**.
 
 ---
 
@@ -60,13 +60,21 @@
 - **Product Quick View & Reviews** — Full product modal with color finish swatches, live stock count, size pills, and authenticated review submission saved to MongoDB Atlas.
 - **Demo Checkout (Simulated Payment)** — Card / UPI / COD demo flow with **server-side price & promo calculation** (prevents client-side total tampering) and generated `#AF-XXXXXX` order IDs.
 
-### 🤖 Animated Live Concierge Chatbot (`Aayush Stylist`)
-- Floating bottom-right launcher with pulsing champagne-gold halo, typing indicator, and spring open/close animations.
-- Connected directly to **`POST /api/chat`** — queries **live MongoDB Atlas** for category recommendations (clickable mini product cards), active promo codes, and **real `#AF-XXXXXX` order tracking**.
+### 🤖 AI Suite (Google Gemini + Smart Fallback Engine)
+- **AI Personal Stylist (`POST /api/chat`)** — Gemini **Function Calling** (`search_products`, `build_outfit`, `track_order`, `get_active_promos`) with automatic **multi-model fallback** (`gemini-3.5-flash` → `3.5-flash-lite` → `3.8` → `3.7` → `3.6`) + local Hinglish smart engine safety net.
+- **Visual Search — Shop by Photo (`POST /api/ai/visual-search`)** — Upload any fashion photo; **Gemini Vision** (or smart keyword matcher) ranks closest catalog matches.
+- **AI Outfit Builder (`GET /api/ai/outfit/:code`)** — One-click **"Style This With AI"** creates a 3-piece complementary look with **automatic 10% Complete Look bundle savings** when 3+ distinct categories are in the bag.
+- **AI Review Summarizer & Sentiment (`GET /api/ai/reviews/summary`)** — Product & store-wide `Positive / Mixed / Caution` sentiment tags, rating distribution, and takeaway summaries.
+- **AI Smart Size Recommender (`POST /api/ai/size-recommend`)** — Height, weight & fit preference recommender for Apparel (`XS–XXL` / Kids) and Footwear (`UK` sizes) with confidence %.
+- **AI Admin Business Copilot (`GET /api/admin/ai-copilot`)** — Live executive insights on revenue drivers, slow categories, low-stock risks, customer sentiment, and **one-click Promo Campaign launch**.
 
-### 📦 Orders & Live Tracking
-- Signed-in customers view full order history persisted in MongoDB Atlas.
-- Anyone can track an order by ID with a visual fulfillment timeline: **`Placed → Packed → Shipped → Delivered`**.
+### ✨ Unique Storefront & UX Upgrades
+- **Real-Time Order Updates (SSE)** — `GET /api/events/orders` pushes live status changes from Admin Studio straight to customer order timelines without refresh.
+- **Smart Compare Mode** — Compare up to 3 products side-by-side (`Best Value` & `Top Rated` highlights).
+- **Branded Tax Invoice PDF + QR Code** — GST breakup, payment reference, scannable tracking QR (`qrcode`), and clean print/PDF export.
+- **Price Drop & Back-in-Stock Alerts (`POST /api/alerts`)** — Auto-triggers when Admin lowers price or restocks `0 → >0`, with optional **Resend** email delivery.
+- **Recently Viewed & "Curated For You"** — Personalized shelf powered by `/api/products/recommendations`.
+- **Semantic Fashion Search (`GET /api/search/semantic`)** — Synonym expansion + Hinglish budget (`under 5000`) & category intent ranking.
 
 ### 🛡️ Executive Admin Studio (Role-Protected)
 1. **Overview Analytics** — KPI cards (Gross Revenue, Avg. Order Value, Active Catalog, Community), **Revenue by Department** chart, **Order Fulfillment Funnel**, Recent Orders & **Low Stock Watchlist** (`+10` quick restock).
@@ -146,6 +154,15 @@ Copy `server/.env.example` to `server/.env` and add your MongoDB Atlas connectio
 PORT=5000
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/aayush_fashion?retryWrites=true&w=majority
 JWT_SECRET=your-long-random-secret-key
+
+# Optional integrations (graceful fallbacks when omitted)
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.5-flash
+GOOGLE_CLIENT_ID=
+RESEND_API_KEY=
+EMAIL_FROM=Aayush Fashion <onboarding@resend.dev>
 ```
 
 ### 3. Install Dependencies
@@ -206,12 +223,16 @@ npm run client
 
 ---
 
-## 🔒 Security Highlights
-- Password hashing via Node's built-in **`crypto.scryptSync`** with random 16-byte per-user salts & `timingSafeEqual`.
-- Stateless **HMAC-SHA256 JWT** verification middleware with role-based access control (`admin` vs `customer`).
-- **Server-side order total & promo validation** to prevent client-side price tampering.
+## 🔒 Security & System Design Highlights
+- **Atomic Inventory Deduction (`$inc` + conditional `$gte`)** with automatic rollback on multi-item partial stock failure.
+- **Idempotency Keys (`IdempotencyKey` TTL collection + `X-Idempotency-Key`)** preventing duplicate orders on COD & Razorpay checkout.
+- **Security Headers + Sliding-Window Rate Limiting (`429`) + Input Sanitization** stripping `__proto__`, `constructor`, `prototype`, and `$` operators.
+- **Password hashing** via Node's built-in `crypto.scryptSync` with random 16-byte per-user salts & `timingSafeEqual`.
+- **Stateless HMAC-SHA256 JWT** verification middleware with role-based access control (`admin` vs `customer`).
+- **Server-side pricing, promo & 10% Complete Look bundle validation** preventing client-side total tampering.
+- **Automated Tests & CI** — Run `npm test` (`node --test server/tests/core.test.js`, 11 unit tests) + GitHub Actions CI (`.github/workflows/ci.yml`).
+- **Live Google OAuth ready** — `AuthModal` activates automatically when `GOOGLE_CLIENT_ID` is configured.
 - All secrets stored in `server/.env` and excluded via `.gitignore`.
-- *Google Sign-In button is currently shown as a UI placeholder (`UNDER WORK`) pending OAuth Client ID setup.*
 
 ---
 

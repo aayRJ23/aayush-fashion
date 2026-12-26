@@ -3,17 +3,19 @@ import { motion, AnimatePresence } from "framer-motion";
 import { MessageCircle, X, RotateCcw, Send, Sparkles, ChevronRight } from "lucide-react";
 import { apiRequest, formatINR } from "../api";
 
-export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onNavigate }) {
+export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onNavigate, onAddBundle }) {
   const [open, setOpen] = useState(false);
   const [teaser, setTeaser] = useState(false);
   const [input, setInput] = useState("");
   const [typing, setTyping] = useState(false);
+  const [aiStatus, setAiStatus] = useState("Personal Fashion Concierge");
   const [messages, setMessages] = useState([
     {
       id: "greet",
       sender: "bot",
-      text: "Hello! Main Aayush Stylist hoon — live Express + MongoDB Atlas backend se connected.\nOutfits, offers, sizes, ya real order tracking (#AF-854210) try karo!",
+      text: "Welcome to Aayush Fashion! I'm your personal stylist.\nAsk me for outfit ideas (\"Black party outfit under 8000\"), seasonal offers, sizing help, or live order tracking (#AF-854210).",
       actions: [
+        { label: "Build Party Look", type: "prompt", value: "Build a black party outfit under 8000" },
         { label: "Best Offers", type: "prompt", value: "Show best offers" },
         { label: "Track #AF-854210", type: "prompt", value: "Track #AF-854210" }
       ]
@@ -44,7 +46,9 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
         method: "POST",
         body: { message: clean }
       });
-      await new Promise((r) => setTimeout(r, 420));
+      await new Promise((r) => setTimeout(r, 340));
+      if (data.aiMode === "gemini") setAiStatus("AI Personal Stylist • Online");
+      else setAiStatus("Personal Fashion Concierge");
       setMessages((prev) => [
         ...prev,
         {
@@ -52,7 +56,8 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
           sender: "bot",
           text: (data.reply || "").replace(/\*\*/g, ""),
           products: data.products || [],
-          actions: data.actions || []
+          actions: data.actions || [],
+          toolUsed: data.toolUsed || null
         }
       ]);
     } catch {
@@ -84,6 +89,16 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
     } else if (act.type === "category") {
       setOpen(false);
       onJumpCategory(act.value);
+    } else if (act.type === "add_bundle" && onAddBundle) {
+      onAddBundle(act.value);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now() + "bd",
+          sender: "bot",
+          text: "Complete look ke saare matching pieces aapke Shopping Bag mein add kar diye!"
+        }
+      ]);
     } else if (act.type === "view") {
       setOpen(false);
       onNavigate(act.value);
@@ -131,7 +146,7 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
                 </div>
                 <div>
                   <h3 className="chatbot-name">Aayush Stylist</h3>
-                  <p className="chatbot-status">Connected to Live MongoDB Atlas API</p>
+                  <p className="chatbot-status">{aiStatus}</p>
                 </div>
               </div>
               <div style={{ display: "flex", gap: "0.2rem" }}>
@@ -162,7 +177,7 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
               </div>
             </div>
 
-            <div className="chatbot-demo-strip">Demo AI concierge &bull; real database queries</div>
+            <div className="chatbot-demo-strip">Personal Styling &bull; Outfit Bundles &bull; Order Concierge</div>
 
             <div className="chatbot-messages">
               {messages.map((m) => (
@@ -228,7 +243,7 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
             </div>
 
             <div className="chatbot-chips">
-              {["Offers", "Men", "Women", "Kids", "Footwear", "Track #AF-854210"].map((chip) => (
+              {["Shaadi outfit", "Party look", "Offers", "Footwear", "Size help", "Track #AF-854210"].map((chip) => (
                 <button key={chip} onClick={() => sendMessage(chip)}>
                   {chip}
                 </button>

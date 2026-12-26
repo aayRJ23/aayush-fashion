@@ -1,8 +1,23 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Heart, Check, Star, Minus, Plus, ShieldCheck, QrCode, Banknote } from "lucide-react";
+import {
+  X,
+  Heart,
+  Check,
+  Star,
+  Minus,
+  Plus,
+  ShieldCheck,
+  QrCode,
+  Banknote,
+  Sparkles,
+  Ruler,
+  Bell,
+  FileText
+} from "lucide-react";
 import { apiRequest, formatINR, setToken } from "../api";
 import RazorpayTestModal from "./RazorpayTestModal";
+import { InvoiceModal } from "./AIFeatures";
 
 function loadRazorpayScript() {
   return new Promise((resolve) => {
@@ -45,7 +60,12 @@ export function CartDrawer({
   }, [promoCode]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
-  const rate = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
+  const distinctCats = new Set(cart.map((i) => i.product.category).filter(Boolean)).size;
+  const bundleEligible = distinctCats >= 3;
+  const promoRateVal = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
+  const useBundle = bundleEligible && 0.1 > promoRateVal;
+  const rate = useBundle ? 0.1 : promoRateVal;
+  const discountLabel = useBundle ? "Complete Look (10% Off)" : `Promo (${promoCode})`;
   const discount = Math.round(subtotal * rate);
   const after = Math.max(0, subtotal - discount);
   const shipping = subtotal === 0 || after >= FREE_SHIPPING ? 0 : 149;
@@ -175,7 +195,7 @@ export function CartDrawer({
                   </div>
                   {discount > 0 && (
                     <div className="total-row discount-row">
-                      <span>Promo ({promoCode})</span>
+                      <span>{discountLabel}</span>
                       <span>-{formatINR(discount)}</span>
                     </div>
                   )}
@@ -191,7 +211,7 @@ export function CartDrawer({
                 <button className="btn btn-primary btn-block" onClick={onCheckout}>
                   Proceed to Checkout
                 </button>
-                <p className="drawer-note">Razorpay Test Mode (QR / UPI / Card) &bull; Cash on Delivery</p>
+                <p className="drawer-note">Secure UPI, Cards, Netbanking &bull; Cash on Delivery</p>
               </div>
             )}
           </motion.aside>
@@ -267,12 +287,95 @@ export function WishlistDrawer({ open, onClose, items, onRemove, onMoveToCart })
   );
 }
 
-export function QuickViewModal({ product, onClose, wishlisted, onToggleWishlist, onAddToCart }) {
+export function QuickViewModal({
+  product,
+  onClose,
+  wishlisted,
+  onToggleWishlist,
+  onAddToCart,
+  onAddBundle,
+  user
+}) {
   const [size, setSize] = useState(product?.sizes?.[0] || "One Size");
+  const [showSizeAI, setShowSizeAI] = useState(false);
+  const [heightCm, setHeightCm] = useState(172);
+  const [weightKg, setWeightKg] = useState(68);
+  const [fitPref, setFitPref] = useState("regular");
+  const [sizeRec, setSizeRec] = useState(null);
+
+  const [outfit, setOutfit] = useState(null);
+  const [loadingOutfit, setLoadingOutfit] = useState(false);
+
+  const [revSummary, setRevSummary] = useState(null);
+
+  const [showAlertBox, setShowAlertBox] = useState(false);
+  const [alertEmail, setAlertEmail] = useState(user?.email || "");
+  const [alertTarget, setAlertTarget] = useState("");
+  const [alertMsg, setAlertMsg] = useState("");
 
   useEffect(() => {
     setSize(product?.sizes?.[0] || "One Size");
-  }, [product]);
+    setShowSizeAI(false);
+    setSizeRec(null);
+    setOutfit(null);
+    setShowAlertBox(false);
+    setAlertMsg("");
+    setAlertEmail(user?.email || "");
+    if (product) {
+      setAlertTarget(String(Math.round(product.price * 0.9)));
+      apiRequest(`/api/ai/reviews/summary?productName=${encodeURIComponent(product.name)}`)
+        .then(setRevSummary)
+        .catch(() => setRevSummary(null));
+    }
+  }, [product, user?.email]);
+
+  const runSizeAI = async () => {
+    try {
+      const rec = await apiRequest("/api/ai/size-recommend", {
+        method: "POST",
+        body: { heightCm: Number(heightCm), weightKg: Number(weightKg), fit: fitPref, category: product.category }
+      });
+      setSizeRec(rec);
+      const matched = (product.sizes || []).find(
+        (s) => s.toUpperCase() === rec.recommendedSize.toUpperCase()
+      );
+      if (matched) setSize(matched);
+    } catch (err) {
+      setSizeRec({ explanation: err.message });
+    }
+  };
+
+  const loadOutfitAI = async () => {
+    setLoadingOutfit(true);
+    try {
+      const d = await apiRequest(`/api/ai/outfit/${encodeURIComponent(product.id)}`);
+      setOutfit(d.outfit);
+    } catch {
+      setOutfit(null);
+    } finally {
+      setLoadingOutfit(false);
+    }
+  };
+
+  const submitAlert = async (e) => {
+    e.preventDefault();
+    setAlertMsg("");
+    try {
+      const isOut = (product.stock ?? 1) === 0;
+      const res = await apiRequest("/api/alerts", {
+        method: "POST",
+        body: {
+          email: alertEmail,
+          productCode: product.id,
+          alertType: isOut ? "back_in_stock" : "price_drop",
+          targetPrice: isOut ? null : Number(alertTarget)
+        }
+      });
+      setAlertMsg(res.message);
+    } catch (err) {
+      setAlertMsg(err.message);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -326,8 +429,18 @@ export function QuickViewModal({ product, onClose, wishlisted, onToggleWishlist,
                     </span>
                   </div>
                   <div>
-                    <p className="field-label">Select Size</p>
-                    <div className="size-pills">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                      <p className="field-label" style={{ marginBottom: 0 }}>Select Size</p>
+                      <button
+                        type="button"
+                        className="btn-text"
+                        style={{ fontSize: "0.78rem", display: "inline-flex", alignItems: "center", gap: 4 }}
+                        onClick={() => setShowSizeAI((v) => !v)}
+                      >
+                        <Ruler size={13} /> Find My Size (AI)
+                      </button>
+                    </div>
+                    <div className="size-pills" style={{ marginTop: "0.45rem" }}>
                       {(product.sizes || ["One Size"]).map((s) => (
                         <button
                           key={s}
@@ -338,7 +451,59 @@ export function QuickViewModal({ product, onClose, wishlisted, onToggleWishlist,
                         </button>
                       ))}
                     </div>
+
+                    {showSizeAI && (
+                      <div className="ai-subpanel">
+                        <div className="ai-size-grid">
+                          <label>
+                            Height (cm)
+                            <input type="number" value={heightCm} onChange={(e) => setHeightCm(e.target.value)} min="110" max="230" />
+                          </label>
+                          <label>
+                            Weight (kg)
+                            <input type="number" value={weightKg} onChange={(e) => setWeightKg(e.target.value)} min="25" max="180" />
+                          </label>
+                          <label>
+                            Fit
+                            <select value={fitPref} onChange={(e) => setFitPref(e.target.value)}>
+                              <option value="slim">Slim</option>
+                              <option value="regular">Regular</option>
+                              <option value="relaxed">Relaxed</option>
+                              <option value="oversized">Oversized</option>
+                            </select>
+                          </label>
+                        </div>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={runSizeAI}>
+                          <Sparkles size={13} /> Recommend Size
+                        </button>
+                        {sizeRec && (
+                          <div className="ai-size-result">
+                            {sizeRec.recommendedSize && (
+                              <strong>
+                                Best Match: {sizeRec.recommendedSize} ({sizeRec.confidence}% confidence)
+                              </strong>
+                            )}
+                            <p>{sizeRec.explanation}</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
+
+                  {revSummary && revSummary.totalReviews > 0 && (
+                    <div className="ai-rev-summary">
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                        <span className="ai-mini-heading">
+                          <Sparkles size={12} /> AI Review Takeaway
+                        </span>
+                        <span className={`sentiment-chip ${revSummary.sentiment}`}>
+                          {revSummary.sentiment} &middot; {revSummary.positivePercent}%
+                        </span>
+                      </div>
+                      <p>{revSummary.summary}</p>
+                    </div>
+                  )}
+
                   <div className="qv-actions">
                     <button
                       className="btn btn-primary"
@@ -357,6 +522,77 @@ export function QuickViewModal({ product, onClose, wishlisted, onToggleWishlist,
                       <Heart size={18} fill={wishlisted ? "currentColor" : "none"} />
                     </button>
                   </div>
+
+                  <div className="qv-ai-extras">
+                    <button type="button" className="btn btn-outline btn-sm" onClick={loadOutfitAI} disabled={loadingOutfit}>
+                      <Sparkles size={13} /> {loadingOutfit ? "Styling..." : "Style This With AI"}
+                    </button>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowAlertBox((v) => !v)}>
+                      <Bell size={13} /> {(product.stock ?? 1) === 0 ? "Notify Restock" : "Price Drop Alert"}
+                    </button>
+                  </div>
+
+                  {outfit && (
+                    <div className="ai-subpanel">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                        <strong style={{ fontSize: "0.86rem" }}>{outfit.title}</strong>
+                        <span className="ai-mini-badge">Save {outfit.bundleDiscountPercent}%</span>
+                      </div>
+                      <p className="ai-sub-note">{outfit.stylingNote}</p>
+                      <div className="outfit-mini-row">
+                        {outfit.items.map((it) => (
+                          <div key={it.id} className="outfit-mini-card">
+                            <img src={it.image} alt={it.name} />
+                            <span>{it.name}</span>
+                            <strong>{formatINR(it.price)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                      {onAddBundle && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm btn-block"
+                          onClick={() => {
+                            onAddBundle(outfit.items.map((x) => x.id));
+                            onClose();
+                          }}
+                        >
+                          Add Full Look &mdash; {formatINR(outfit.bundleTotal)} (Save {outfit.bundleDiscountPercent}%)
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {showAlertBox && (
+                    <form className="ai-subpanel" onSubmit={submitAlert}>
+                      <strong style={{ fontSize: "0.84rem" }}>
+                        {(product.stock ?? 1) === 0
+                          ? "Back-in-Stock Alert"
+                          : "Price Drop Notification"}
+                      </strong>
+                      <div className="ai-alert-row">
+                        <input
+                          type="email"
+                          value={alertEmail}
+                          onChange={(e) => setAlertEmail(e.target.value)}
+                          placeholder="you@example.com"
+                          required
+                        />
+                        {(product.stock ?? 1) > 0 && (
+                          <input
+                            type="number"
+                            value={alertTarget}
+                            onChange={(e) => setAlertTarget(e.target.value)}
+                            placeholder="Target ₹"
+                            min="99"
+                            style={{ maxWidth: 105 }}
+                          />
+                        )}
+                        <button type="submit" className="btn btn-primary btn-sm">Set Alert</button>
+                      </div>
+                      {alertMsg && <p className="ai-sub-note" style={{ color: "var(--success)" }}>{alertMsg}</p>}
+                    </form>
+                  )}
                 </div>
               </div>
             </motion.div>
@@ -374,14 +610,70 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [googleNotice, setGoogleNotice] = useState(false);
+  const [googleCfg, setGoogleCfg] = useState({ googleConfigured: false, googleClientId: null });
   const [loading, setLoading] = useState(false);
+  const googleBtnRef = React.useRef(null);
 
   useEffect(() => {
     if (open) {
       setGoogleNotice(false);
       setError("");
+      apiRequest("/api/auth/config")
+        .then((cfg) => setGoogleCfg(cfg))
+        .catch(() => setGoogleCfg({ googleConfigured: false, googleClientId: null }));
     }
   }, [open]);
+
+  // Dynamically render official Google Identity Services button when GOOGLE_CLIENT_ID is configured
+  useEffect(() => {
+    if (!open || !googleCfg.googleConfigured || !googleCfg.googleClientId) return;
+    const initGSI = () => {
+      if (!window.google?.accounts?.id || !googleBtnRef.current) return;
+      window.google.accounts.id.initialize({
+        client_id: googleCfg.googleClientId,
+        callback: async (response) => {
+          setError("");
+          setLoading(true);
+          try {
+            const data = await apiRequest("/api/auth/google", {
+              method: "POST",
+              body: { idToken: response.credential }
+            });
+            setToken(data.token);
+            onAuthSuccess(data.user);
+            onClose();
+          } catch (err) {
+            setError(err.message);
+          } finally {
+            setLoading(false);
+          }
+        }
+      });
+      googleBtnRef.current.innerHTML = "";
+      window.google.accounts.id.renderButton(googleBtnRef.current, {
+        theme: "outline",
+        size: "large",
+        width: 340,
+        text: "continue_with"
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      initGSI();
+      return;
+    }
+    const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
+    if (existing) {
+      existing.addEventListener("load", initGSI);
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = initGSI;
+    document.body.appendChild(script);
+  }, [open, googleCfg, onAuthSuccess, onClose]);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -479,21 +771,24 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                 <span>or</span>
               </div>
 
-              <button
-                type="button"
-                className="google-auth-btn"
-                onClick={() => setGoogleNotice(true)}
-                aria-label="Continue with Google (Currently under work)"
-              >
-                <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-                  <path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303C33.654 32.657 29.223 36 24 36c-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
-                  <path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/>
-                  <path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/>
-                  <path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/>
-                </svg>
-                <span>Continue with Google</span>
-                <span className="google-wip-badge">Under Work</span>
-              </button>
+              {googleCfg.googleConfigured ? (
+                <div ref={googleBtnRef} style={{ display: "flex", justifyContent: "center", minHeight: 42 }} />
+              ) : (
+                <button
+                  type="button"
+                  className="google-auth-btn"
+                  onClick={() => setGoogleNotice(true)}
+                  aria-label="Continue with Google"
+                >
+                  <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                    <path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303C33.654 32.657 29.223 36 24 36c-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
+                    <path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/>
+                    <path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/>
+                    <path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/>
+                  </svg>
+                  <span>Continue with Google</span>
+                </button>
+              )}
 
               {googleNotice && (
                 <motion.p
@@ -502,7 +797,7 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                   className="google-wip-note"
                   role="status"
                 >
-                  Google Sign-In is currently under work. Please use Email/Password or the quick Demo buttons below.
+                  Google Sign-In will activate once OAuth credentials are enabled. Please continue with your email and password.
                 </motion.p>
               )}
 
@@ -543,12 +838,16 @@ export function CheckoutModal({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState(null);
+  const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [idemKey, setIdemKey] = useState("");
 
   useEffect(() => {
     if (open) {
       setConfirmed(null);
+      setInvoiceOpen(false);
       setError("");
       setSandboxSession(null);
+      setIdemKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
       if (user) {
         setName(user.name);
         setEmail(user.email);
@@ -560,7 +859,12 @@ export function CheckoutModal({
   }, [open, user]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
-  const rate = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
+  const distinctCats = new Set(cart.map((i) => i.product.category).filter(Boolean)).size;
+  const bundleEligible = distinctCats >= 3;
+  const promoRateVal = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
+  const useBundle = bundleEligible && 0.1 > promoRateVal;
+  const rate = useBundle ? 0.1 : promoRateVal;
+  const discountLabel = useBundle ? "Complete Look (10% Off)" : `Promo (${promoCode})`;
   const discount = Math.round(subtotal * rate);
   const after = Math.max(0, subtotal - discount);
   const shipping = after >= FREE_SHIPPING ? 0 : 149;
@@ -569,6 +873,7 @@ export function CheckoutModal({
   const placeCodOrder = async () => {
     const data = await apiRequest("/api/orders", {
       method: "POST",
+      headers: idemKey ? { "X-Idempotency-Key": idemKey } : undefined,
       body: {
         items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
         customer: { name, email, phone, city, address },
@@ -663,6 +968,7 @@ export function CheckoutModal({
 
       const session = await apiRequest("/api/payments/razorpay/create-order", {
         method: "POST",
+        headers: idemKey ? { "X-Idempotency-Key": `${idemKey}-rzp` } : undefined,
         body: {
           items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
           customer: { name, email, phone, city, address },
@@ -752,7 +1058,7 @@ export function CheckoutModal({
                       )}
                     </div>
                     <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", maxWidth: 420, margin: "0 auto 1.4rem" }}>
-                      Saved in MongoDB Atlas and visible in Order Tracking &amp; Admin Studio. Zero real money charged.
+                      Your order has been received and is now being prepared for dispatch. Track status live anytime from My Orders.
                     </p>
                     <div style={{ display: "flex", gap: "0.7rem", justifyContent: "center", flexWrap: "wrap" }}>
                       <button
@@ -764,6 +1070,9 @@ export function CheckoutModal({
                       >
                         Track My Order
                       </button>
+                      <button className="btn btn-outline" onClick={() => setInvoiceOpen(true)}>
+                        <FileText size={14} /> Invoice PDF
+                      </button>
                       <button className="btn btn-outline" onClick={onClose}>
                         Continue Shopping
                       </button>
@@ -774,8 +1083,8 @@ export function CheckoutModal({
                     <div className="demo-banner">
                       <ShieldCheck size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
                       {payConfig.configured
-                        ? "RAZORPAY TEST MODE ACTIVE — Live rzp_test_ keys connected, zero real money charged."
-                        : "RAZORPAY TEST SANDBOX — QR Code, UPI, Card & Netbanking ready (no KYC / no real money)."}
+                        ? "256-bit Encrypted Checkout — Secured by Razorpay (Test Mode active)."
+                        : "Secure Encrypted Checkout — Pay via UPI, QR Code, Cards, Netbanking, or Cash on Delivery."}
                     </div>
                     <h2 className="modal-title">Checkout</h2>
                     <form onSubmit={submit}>
@@ -837,7 +1146,7 @@ export function CheckoutModal({
                         </div>
                         {discount > 0 && (
                           <div className="total-row discount-row">
-                            <span>Promo ({promoCode})</span>
+                            <span>{discountLabel}</span>
                             <span>-{formatINR(discount)}</span>
                           </div>
                         )}
@@ -884,6 +1193,8 @@ export function CheckoutModal({
           setMethod("cod");
         }}
       />
+
+      <InvoiceModal order={invoiceOpen ? confirmed : null} onClose={() => setInvoiceOpen(false)} />
     </>
   );
 }

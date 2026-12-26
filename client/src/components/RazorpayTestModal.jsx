@@ -210,7 +210,7 @@ export default function RazorpayTestModal({
                   <h3>Test Payment Failed</h3>
                   <p>{failMessage}</p>
                   <p className="rzp-fail-meta">
-                    Order #{session.order?.orderCode} marked as <strong>Failed</strong> in MongoDB Atlas. Zero real money charged.
+                    Order #{session.order?.orderCode} could not be completed. No amount was charged.
                   </p>
                   <div className="rzp-fail-actions">
                     <button
@@ -496,7 +496,7 @@ export default function RazorpayTestModal({
               {/* Footer */}
               <div className="rzp-footer">
                 <span>
-                  <ShieldCheck size={13} /> Secured by Razorpay Test Mode Flow (Zero KYC Sandbox)
+                  <ShieldCheck size={13} /> Secured by 256-bit Encrypted Checkout (Test Mode)
                 </span>
                 <span>No real funds deducted</span>
               </div>

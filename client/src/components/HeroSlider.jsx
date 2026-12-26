@@ -56,7 +56,7 @@ export default function HeroSlider({ slides, onJumpCategory, onScrollTo }) {
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.08, duration: 0.5 }}
                 >
-                  <Sparkles size={12} /> Full-Stack React &bull; Express &bull; MongoDB Atlas
+                  <Sparkles size={12} /> New Season Editorial &bull; 2026 Collection
                 </motion.div>
 
                 <motion.p

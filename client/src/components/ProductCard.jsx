@@ -1,11 +1,13 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { Heart, Eye, Star } from "lucide-react";
+import { Heart, Eye, Star, Scale } from "lucide-react";
 import { formatINR } from "../api";
 
 export default function ProductCard({
   product,
   wishlisted,
+  compared = false,
+  onToggleCompare,
   onToggleWishlist,
   onAddToCart,
   onQuickView,
@@ -49,6 +51,18 @@ export default function ProductCard({
         >
           <Heart size={16} fill={wishlisted ? "currentColor" : "none"} />
         </motion.button>
+
+        {onToggleCompare && (
+          <motion.button
+            whileTap={{ scale: 0.82 }}
+            className={`compare-toggle ${compared ? "active" : ""}`}
+            onClick={() => onToggleCompare(product)}
+            title={compared ? "Remove from compare" : "Add to compare"}
+            aria-label={compared ? "Remove from compare" : "Compare product"}
+          >
+            <Scale size={14} />
+          </motion.button>
+        )}
 
         <div className="card-hover-actions">
           <button

@@ -7,7 +7,9 @@ import {
   Database,
   Search,
   Copy,
-  ChevronUp
+  ChevronUp,
+  Camera,
+  Sparkles
 } from "lucide-react";
 import { apiRequest, getToken, setToken } from "./api";
 import Navbar from "./components/Navbar";
@@ -16,6 +18,7 @@ import ProductCard from "./components/ProductCard";
 import Chatbot from "./components/Chatbot";
 import OrdersView from "./components/OrdersView";
 import AdminDashboard from "./components/AdminDashboard";
+import { VisualSearchModal, CompareTray, CompareModal } from "./components/AIFeatures";
 import {
   CartDrawer,
   WishlistDrawer,
@@ -49,10 +52,18 @@ export default function App() {
 
   const [selectedCat, setSelectedCat] = useState("All");
   const [search, setSearch] = useState("");
+  const [semanticMode, setSemanticMode] = useState(false);
+  const [semanticMeta, setSemanticMeta] = useState(null);
   const [sort, setSort] = useState("featured");
 
   const [cart, setCart] = useState(() => readStore("aayush_cart_v2", []));
   const [wishlist, setWishlist] = useState(() => readStore("aayush_wishlist_v2", []));
+  const [compareItems, setCompareItems] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [visualOpen, setVisualOpen] = useState(false);
+  const [recentIds, setRecentIds] = useState(() => readStore("aayush_recent_v2", []));
+  const [recs, setRecs] = useState({ recentlyViewed: [], forYou: [] });
+  const [globalRevSummary, setGlobalRevSummary] = useState(null);
   const [promoCode, setPromoCode] = useState(() => localStorage.getItem("aayush_promo_v2") || "");
   const [promoRate, setPromoRate] = useState(0);
 
@@ -66,7 +77,7 @@ export default function App() {
 
   // Newsletter & Review form state
   const [nlEmail, setNlEmail] = useState("");
-  const [nlMsg, setNlMsg] = useState({ text: "Saved directly to MongoDB Atlas newsletter table.", cls: "" });
+  const [nlMsg, setNlMsg] = useState({ text: "Private previews, seasonal edits, and exclusive member offers.", cls: "" });
   const [revQuote, setRevQuote] = useState("");
   const [revCity, setRevCity] = useState("Mumbai");
   const [revRating, setRevRating] = useState(5);
@@ -103,6 +114,11 @@ export default function App() {
       localStorage.setItem("aayush_promo_v2", promoCode);
     } catch {}
   }, [promoCode]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("aayush_recent_v2", JSON.stringify(recentIds));
+    } catch {}
+  }, [recentIds]);
 
   // Back to top listener
   useEffect(() => {
@@ -113,16 +129,27 @@ export default function App() {
 
   // Initial load from Express + MongoDB Atlas
   const loadStorefront = useCallback(async () => {
-    const [sf, prods, revs] = await Promise.all([
+    const [sf, prods, revs, rs] = await Promise.all([
       apiRequest("/api/storefront"),
       apiRequest("/api/products"),
-      apiRequest("/api/reviews")
+      apiRequest("/api/reviews"),
+      apiRequest("/api/ai/reviews/summary").catch(() => null)
     ]);
     setHeroSlides(sf.heroSlides || []);
     setCategories(sf.categories || []);
     setAllProducts(prods.products || []);
     setReviews(revs.reviews || []);
+    setGlobalRevSummary(rs);
   }, []);
+
+  useEffect(() => {
+    if (!allProducts.length) return;
+    const qs = new URLSearchParams();
+    if (recentIds.length) qs.set("recent", recentIds.join(","));
+    apiRequest(`/api/products/recommendations?${qs.toString()}`)
+      .then((d) => setRecs(d))
+      .catch(() => {});
+  }, [recentIds, allProducts.length]);
 
   useEffect(() => {
     loadStorefront().catch((err) => showToast(err.message));
@@ -133,22 +160,29 @@ export default function App() {
     }
   }, [loadStorefront, showToast]);
 
-  // Live filtered catalog query via Express API
+  // Live filtered catalog query (supports Semantic AI search mode)
   const fetchCatalog = useCallback(async () => {
     setLoadingCatalog(true);
     try {
-      const qs = new URLSearchParams();
-      if (selectedCat !== "All") qs.set("category", selectedCat);
-      if (search.trim()) qs.set("search", search.trim());
-      if (sort !== "featured") qs.set("sort", sort);
-      const d = await apiRequest(`/api/products?${qs.toString()}`);
-      setCatalog(d.products || []);
+      if (semanticMode && search.trim()) {
+        const d = await apiRequest(`/api/search/semantic?q=${encodeURIComponent(search.trim())}`);
+        setCatalog(d.results || []);
+        setSemanticMeta(d);
+      } else {
+        setSemanticMeta(null);
+        const qs = new URLSearchParams();
+        if (selectedCat !== "All") qs.set("category", selectedCat);
+        if (search.trim()) qs.set("search", search.trim());
+        if (sort !== "featured") qs.set("sort", sort);
+        const d = await apiRequest(`/api/products?${qs.toString()}`);
+        setCatalog(d.products || []);
+      }
     } catch (err) {
       showToast(err.message);
     } finally {
       setLoadingCatalog(false);
     }
-  }, [selectedCat, search, sort, showToast]);
+  }, [selectedCat, search, sort, semanticMode, showToast]);
 
   useEffect(() => {
     const timer = setTimeout(fetchCatalog, 160);
@@ -203,6 +237,42 @@ export default function App() {
     });
   };
 
+  const toggleCompare = (product) => {
+    setCompareItems((prev) => {
+      const exists = prev.some((x) => x.id === product.id);
+      if (exists) return prev.filter((x) => x.id !== product.id);
+      if (prev.length >= 3) {
+        showToast("You can compare up to 3 pieces at a time");
+        return prev;
+      }
+      showToast(`Added "${product.name}" to compare`);
+      return [...prev, product];
+    });
+  };
+
+  const openQuickView = (product) => {
+    setQuickProduct(product);
+    if (product?.id) {
+      setRecentIds((prev) => [product.id, ...prev.filter((id) => id !== product.id)].slice(0, 8));
+    }
+  };
+
+  const addBundleToCart = (productIds = []) => {
+    const byId = new Map(allProducts.map((p) => [p.id, p]));
+    let added = 0;
+    for (const id of productIds) {
+      const prod = byId.get(id);
+      if (prod) {
+        addToCart(prod, prod.sizes?.[0] || "One Size", 1);
+        added += 1;
+      }
+    }
+    if (added > 0) {
+      showToast(`Added ${added} matching outfit pieces to your bag!`);
+      setCartOpen(true);
+    }
+  };
+
   const handleApplyPromo = (code, rate) => {
     setPromoCode(code);
     if (rate !== undefined) setPromoRate(rate);
@@ -228,7 +298,7 @@ export default function App() {
       });
       setNlMsg({ text: data.message, cls: "ok" });
       setNlEmail("");
-      showToast("Saved to Aayush Journal (MongoDB Atlas)");
+      showToast("Welcome to The Aayush Journal!");
     } catch (err) {
       setNlMsg({ text: err.message, cls: "err" });
     }
@@ -247,7 +317,7 @@ export default function App() {
       });
       setReviews((prev) => [data.review, ...prev]);
       setRevQuote("");
-      showToast("Review saved to MongoDB Atlas!");
+      showToast("Thank you for sharing your review!");
     } catch (err) {
       showToast(err.message);
     }
@@ -294,6 +364,7 @@ export default function App() {
             user={user}
             onOpenAuth={() => setAuthOpen(true)}
             onBackHome={() => setView("home")}
+            showToast={showToast}
           />
         ) : view === "admin" && user?.role === "admin" ? (
           <AdminDashboard
@@ -333,15 +404,15 @@ export default function App() {
                 <div className="promise-item">
                   <Database size={22} />
                   <div>
-                    <strong>Live MongoDB Atlas API</strong>
-                    <span>Real orders, reviews &amp; CRUD</span>
+                    <strong>Curated Luxury Quality</strong>
+                    <span>Handpicked fabrics &amp; atelier finish</span>
                   </div>
                 </div>
                 <div className="promise-item">
                   <ShieldCheck size={23} />
                   <div>
-                    <strong>Razorpay Test Mode</strong>
-                    <span>QR / UPI / Card + COD ready</span>
+                    <strong>100% Secure Checkout</strong>
+                    <span>UPI, Cards, Netbanking &amp; COD</span>
                   </div>
                 </div>
               </div>
@@ -356,7 +427,7 @@ export default function App() {
                     <h2 className="section-title">Shop by Category</h2>
                   </div>
                   <p className="section-subtitle">
-                    Five signature fashion edits served live from our Express + MongoDB Atlas catalog.
+                    Five signature edits crafted for effortless day-to-evening dressing.
                   </p>
                 </div>
                 <div className="categories-grid">
@@ -402,9 +473,11 @@ export default function App() {
                       product={p}
                       index={i}
                       wishlisted={wishlist.some((w) => w.id === p.id)}
+                      compared={compareItems.some((c) => c.id === p.id)}
+                      onToggleCompare={toggleCompare}
                       onToggleWishlist={toggleWishlist}
                       onAddToCart={addToCart}
-                      onQuickView={setQuickProduct}
+                      onQuickView={openQuickView}
                     />
                   ))}
                 </div>
@@ -452,9 +525,28 @@ export default function App() {
                       <input
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Filter by name..."
+                        placeholder={semanticMode ? "Try: shaadi outfit under 5000..." : "Filter by name..."}
                       />
                     </div>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${semanticMode ? "btn-primary" : "btn-outline"}`}
+                      onClick={() => {
+                        setSemanticMode((v) => !v);
+                        showToast(!semanticMode ? "AI Semantic Search ON" : "Standard filter mode");
+                      }}
+                      title="Toggle AI Semantic Search"
+                    >
+                      <Sparkles size={14} /> AI Search
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => setVisualOpen(true)}
+                      title="Shop by Photo (Visual Search)"
+                    >
+                      <Camera size={14} /> Photo
+                    </button>
                     <select
                       className="sort-select"
                       value={sort}
@@ -468,6 +560,20 @@ export default function App() {
                     </select>
                   </div>
                 </div>
+
+                {semanticMeta && search.trim() && (
+                  <div className="ai-insight-banner" style={{ marginBottom: "1rem" }}>
+                    <div>
+                      <strong>Semantic Intent Match</strong>
+                      <p>
+                        Found {catalog.length} ranked item(s)
+                        {semanticMeta.inferredCategory ? ` · Dept: ${semanticMeta.inferredCategory}` : ""}
+                        {semanticMeta.inferredBudget ? ` · Budget ≤ ₹${semanticMeta.inferredBudget.toLocaleString("en-IN")}` : ""}
+                      </p>
+                    </div>
+                    <span className="ai-pill">AI Ranked</span>
+                  </div>
+                )}
 
                 {loadingCatalog ? (
                   <div className="products-grid">
@@ -534,8 +640,7 @@ export default function App() {
                       <em>Curated Essentials</em>
                     </h2>
                     <p className="offer-desc">
-                      Tap the promo code below to apply an extra 20% off directly on our server-validated
-                      demo checkout.
+                      Tap the promo code below to enjoy an extra 20% off your bag, or pair 3+ categories for automatic 10% savings.
                     </p>
                     <div className="offer-actions">
                       <button className="promo-code-chip" onClick={handleCopyPromo}>
@@ -564,9 +669,11 @@ export default function App() {
                         product={p}
                         index={i}
                         wishlisted={wishlist.some((w) => w.id === p.id)}
+                        compared={compareItems.some((c) => c.id === p.id)}
+                        onToggleCompare={toggleCompare}
                         onToggleWishlist={toggleWishlist}
                         onAddToCart={addToCart}
-                        onQuickView={setQuickProduct}
+                        onQuickView={openQuickView}
                       />
                     ))}
                   </div>
@@ -574,16 +681,84 @@ export default function App() {
               </div>
             </section>
 
+            {/* Personalized "For You" & Recently Viewed */}
+            {(recs.forYou?.length > 0 || recs.recentlyViewed?.length > 0) && (
+              <section className="section section-alt" id="for-you">
+                <div className="container">
+                  {recs.recentlyViewed?.length > 0 && (
+                    <div style={{ marginBottom: "2.4rem" }}>
+                      <div className="section-header">
+                        <div>
+                          <p className="eyebrow">Pick Up Where You Left Off</p>
+                          <h2 className="section-title">Recently Viewed</h2>
+                        </div>
+                      </div>
+                      <div className="products-grid">
+                        {recs.recentlyViewed.slice(0, 4).map((p, i) => (
+                          <ProductCard
+                            key={`rv-${p.id}`}
+                            product={p}
+                            index={i}
+                            wishlisted={wishlist.some((w) => w.id === p.id)}
+                            compared={compareItems.some((c) => c.id === p.id)}
+                            onToggleCompare={toggleCompare}
+                            onToggleWishlist={toggleWishlist}
+                            onAddToCart={addToCart}
+                            onQuickView={openQuickView}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {recs.forYou?.length > 0 && (
+                    <div>
+                      <div className="section-header">
+                        <div>
+                          <p className="eyebrow">Personalized Ranking</p>
+                          <h2 className="section-title">Curated For You</h2>
+                        </div>
+                      </div>
+                      <div className="products-grid">
+                        {recs.forYou.map((p, i) => (
+                          <ProductCard
+                            key={`fy-${p.id}`}
+                            product={p}
+                            index={i}
+                            wishlisted={wishlist.some((w) => w.id === p.id)}
+                            compared={compareItems.some((c) => c.id === p.id)}
+                            onToggleCompare={toggleCompare}
+                            onToggleWishlist={toggleWishlist}
+                            onAddToCart={addToCart}
+                            onQuickView={openQuickView}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
             {/* Customer Reviews + Submit Form */}
             <section className="section section-alt" id="reviews">
               <div className="container">
                 <div className="section-header center">
                   <div>
-                    <p className="eyebrow">Client Voices &bull; MongoDB Atlas Backed</p>
+                    <p className="eyebrow">Client Voices &bull; Verified Reviews</p>
                     <h2 className="section-title">Loved Across India</h2>
                     <p className="section-subtitle">
-                      Real reviews persisted in our database — sign in to leave yours.
+                      Real impressions from Aayush Fashion clients — sign in to share yours.
                     </p>
+                    {globalRevSummary && globalRevSummary.totalReviews > 0 && (
+                      <div className="ai-rev-summary global">
+                        <Sparkles size={13} color="var(--accent)" />
+                        <span>{globalRevSummary.summary}</span>
+                        <span className={`sentiment-chip ${globalRevSummary.sentiment}`}>
+                          {globalRevSummary.sentiment} &middot; {globalRevSummary.positivePercent}%
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -639,7 +814,7 @@ export default function App() {
                     </div>
                   </div>
                   <button className="btn btn-primary btn-sm" style={{ marginTop: "0.9rem" }} type="submit">
-                    {user ? "Post Review to DB" : "Sign In & Post"}
+                    {user ? "Submit Review" : "Sign In & Review"}
                   </button>
                 </form>
               </div>
@@ -653,7 +828,7 @@ export default function App() {
                     <p className="eyebrow">The Aayush Journal</p>
                     <h2 className="section-title">Join the Private List</h2>
                     <p className="section-subtitle">
-                      Early access to drops and 10% off your first demo order with code{" "}
+                      Early access to seasonal drops and 10% off your first order with code{" "}
                       <strong>WELCOME10</strong>.
                     </p>
                   </div>
@@ -687,8 +862,7 @@ export default function App() {
               <span className="brand-sub">FASHION</span>
             </div>
             <p className="footer-desc">
-              Full-stack editorial fashion storefront built with React (Vite), Framer Motion,
-              Express REST APIs, and persistent MongoDB Atlas storage.
+              Contemporary editorial fashion house offering tailored menswear, womenswear, kids essentials, footwear, and timeless accessories across India.
             </p>
           </div>
           <div>
@@ -729,8 +903,8 @@ export default function App() {
           </div>
         </div>
         <div className="container footer-bottom">
-          <p>&copy; 2026 Aayush Fashion. React + Express + MongoDB Atlas Full-Stack Showcase.</p>
-          <p className="demo-pill">Demo Payments Only &mdash; Real MongoDB Atlas Persistence</p>
+          <p>&copy; 2026 Aayush Fashion. All rights reserved.</p>
+          <p className="demo-pill">Complimentary Express Shipping Over &#8377;2,999 &bull; 14-Day Returns</p>
         </div>
       </footer>
 
@@ -766,6 +940,34 @@ export default function App() {
         onToggleWishlist={toggleWishlist}
         onAddToCart={(p, sz, qty) => {
           addToCart(p, sz, qty);
+          setCartOpen(true);
+        }}
+        onAddBundle={addBundleToCart}
+        user={user}
+      />
+      <VisualSearchModal
+        open={visualOpen}
+        onClose={() => setVisualOpen(false)}
+        onQuickView={openQuickView}
+        onAddToCart={(p, sz, qty) => {
+          addToCart(p, sz, qty);
+          setCartOpen(true);
+        }}
+      />
+      <CompareTray
+        items={compareItems}
+        onOpen={() => setCompareOpen(true)}
+        onRemove={(id) => setCompareItems((prev) => prev.filter((x) => x.id !== id))}
+        onClear={() => setCompareItems([])}
+      />
+      <CompareModal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        items={compareItems}
+        onRemove={(id) => setCompareItems((prev) => prev.filter((x) => x.id !== id))}
+        onAddToCart={(p, sz, qty) => {
+          addToCart(p, sz, qty);
+          setCompareOpen(false);
           setCartOpen(true);
         }}
       />
@@ -809,10 +1011,11 @@ export default function App() {
       </AnimatePresence>
 
       <Chatbot
-        onQuickView={setQuickProduct}
+        onQuickView={openQuickView}
         onJumpCategory={jumpCategory}
         onApplyPromo={handleApplyPromo}
         onNavigate={(v) => setView(v)}
+        onAddBundle={addBundleToCart}
       />
 
       <div className="toast-container" aria-live="polite">

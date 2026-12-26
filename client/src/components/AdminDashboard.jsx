@@ -20,9 +20,11 @@ import {
   RefreshCw,
   IndianRupee,
   TrendingUp,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles,
+  Bell
 } from "lucide-react";
-import { apiRequest, formatINR } from "../api";
+import { apiRequest, formatINR, getToken } from "../api";
 
 const ORDER_STATUSES = ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"];
 const CATEGORIES = ["Men", "Women", "Kids", "Footwear", "Accessories"];
@@ -94,6 +96,9 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
   const [reviews, setReviews] = useState([]);
   const [subscribers, setSubscribers] = useState([]);
   const [promos, setPromos] = useState([]);
+  const [copilot, setCopilot] = useState(null);
+  const [alerts, setAlerts] = useState([]);
+  const [revSummary, setRevSummary] = useState(null);
 
   // Filters
   const [orderSearch, setOrderSearch] = useState("");
@@ -112,14 +117,17 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, o, p, u, r, n, pr] = await Promise.all([
+      const [s, o, p, u, r, n, pr, cp, al, rs] = await Promise.all([
         apiRequest("/api/admin/stats"),
         apiRequest("/api/admin/orders"),
         apiRequest("/api/products"),
         apiRequest("/api/admin/users"),
         apiRequest("/api/admin/reviews"),
         apiRequest("/api/admin/newsletter"),
-        apiRequest("/api/admin/promos")
+        apiRequest("/api/admin/promos"),
+        apiRequest("/api/admin/ai-copilot").catch(() => null),
+        apiRequest("/api/admin/alerts").catch(() => ({ alerts: [] })),
+        apiRequest("/api/ai/reviews/summary").catch(() => null)
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -128,6 +136,9 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
       setReviews(r.reviews || []);
       setSubscribers(n.subscribers || []);
       setPromos(pr.promos || []);
+      setCopilot(cp);
+      setAlerts(al?.alerts || []);
+      setRevSummary(rs);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -138,6 +149,42 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Real-time SSE listener so Admin Studio auto-updates on new orders / alerts
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    const source = new EventSource(`/api/events/orders?token=${encodeURIComponent(token)}`);
+    source.addEventListener("order_created", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        showToast(`New order received: #${d.orderCode} (${formatINR(d.total)})`);
+        loadAll();
+      } catch {}
+    });
+    source.addEventListener("alerts_triggered", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        showToast(d.message || "Customer alert triggered!");
+        loadAll();
+      } catch {}
+    });
+    return () => source.close();
+  }, [loadAll, showToast]);
+
+  const launchSuggestedCampaign = async () => {
+    if (!copilot?.suggestedCampaign) return;
+    try {
+      await apiRequest("/api/admin/promos", {
+        method: "POST",
+        body: copilot.suggestedCampaign
+      });
+      showToast(`Campaign ${copilot.suggestedCampaign.code} launched live!`);
+      await loadAll();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
 
   // Order actions
   const updateOrderStatus = async (orderId, status) => {
@@ -204,7 +251,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
         showToast(`Updated "${prodForm.name}"`);
       } else {
         await apiRequest("/api/admin/products", { method: "POST", body });
-        showToast(`Added "${prodForm.name}" to MongoDB Atlas`);
+        showToast(`Added "${prodForm.name}" to catalog`);
       }
       setProdModalOpen(false);
       await loadAll();
@@ -343,7 +390,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
           </div>
           <div>
             <strong>Admin Studio</strong>
-            <span>MongoDB Atlas Live</span>
+            <span>Store Operations</span>
           </div>
         </div>
 
@@ -396,7 +443,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
             </h1>
           </div>
           <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
-            <button className="btn btn-outline btn-sm" onClick={loadAll} title="Refresh Atlas data">
+            <button className="btn btn-outline btn-sm" onClick={loadAll} title="Refresh store data">
               <RefreshCw size={14} className={loading ? "spin" : ""} /> Sync
             </button>
             <button className="btn btn-primary btn-sm" onClick={openAddProduct}>
@@ -408,6 +455,43 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
         {/* ========== OVERVIEW ========== */}
         {section === "overview" && stats && (
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            {copilot && (
+              <div className="admin-panel ai-copilot-panel" style={{ marginBottom: "1.2rem" }}>
+                <div className="admin-panel-head" style={{ marginBottom: "0.7rem" }}>
+                  <h3 style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                    <Sparkles size={16} color="var(--accent)" /> AI Business Copilot
+                  </h3>
+                  <span className="ai-pill">
+                    {copilot.aiMode === "gemini" ? "Gemini Live" : "Smart Analyst"}
+                  </span>
+                </div>
+                <p className="copilot-summary">{copilot.executiveSummary}</p>
+                <div className="copilot-insights-grid">
+                  {(copilot.insights || []).map((ins, i) => (
+                    <div key={i} className={`copilot-insight-card ${ins.tone}`}>
+                      <strong>{ins.title}</strong>
+                      <p>{ins.detail}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="copilot-cta-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
+                    <Bell size={14} color="var(--accent)" />
+                    <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                      {alerts.filter((a) => !a.notified).length} active price/stock alert(s) &middot;{" "}
+                      {alerts.filter((a) => a.notified).length} triggered &middot;{" "}
+                      {copilot.liveSSEClients || 0} active shopper session(s)
+                    </span>
+                  </div>
+                  {copilot.suggestedCampaign && (
+                    <button className="btn btn-primary btn-sm" onClick={launchSuggestedCampaign}>
+                      <Sparkles size={13} /> Launch {copilot.suggestedCampaign.code} ({copilot.suggestedCampaign.discountPercent}% Off)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="admin-kpi-grid">
               <div className="kpi-card highlight">
                 <div className="kpi-top">
@@ -415,7 +499,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                   <IndianRupee size={16} color="var(--accent)" />
                 </div>
                 <p className="kpi-value">{formatINR(stats.revenue)}</p>
-                <p className="kpi-foot">From active MongoDB orders</p>
+                <p className="kpi-foot">Across confirmed store orders</p>
               </div>
               <div className="kpi-card">
                 <div className="kpi-top">
@@ -450,7 +534,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
               <div className="admin-panel">
                 <div className="admin-panel-head">
                   <h3>Revenue by Department</h3>
-                  <span>Live Atlas</span>
+                  <span>Live Store</span>
                 </div>
                 <div className="bar-chart">
                   {CATEGORIES.map((cat) => {
@@ -826,22 +910,37 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
 
         {/* ========== REVIEWS ========== */}
         {section === "reviews" && (
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="reviews-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
-            {reviews.map((r) => (
-              <div key={r.id} className="review-card">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span className="review-stars">{"★".repeat(r.rating)}</span>
-                  <button className="btn-danger-outline" onClick={() => deleteReview(r.id)}>
-                    Delete
-                  </button>
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            {revSummary && revSummary.totalReviews > 0 && (
+              <div className="admin-panel" style={{ marginBottom: "1rem" }}>
+                <div className="admin-panel-head" style={{ marginBottom: "0.45rem" }}>
+                  <h3 style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                    <Sparkles size={15} color="var(--accent)" /> AI Sentiment Overview
+                  </h3>
+                  <span className={`sentiment-chip ${revSummary.sentiment}`}>
+                    {revSummary.sentiment} &middot; {revSummary.positivePercent}% Positive
+                  </span>
                 </div>
-                <p className="review-quote" style={{ fontSize: "1.08rem" }}>&ldquo;{r.quote}&rdquo;</p>
-                <div className="review-author">
-                  <strong>{r.name} &mdash; {r.city}</strong>
-                  <span>{r.product_name}</span>
-                </div>
+                <p style={{ fontSize: "0.86rem", color: "var(--text-muted)" }}>{revSummary.summary}</p>
               </div>
-            ))}
+            )}
+            <div className="reviews-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+              {reviews.map((r) => (
+                <div key={r.id} className="review-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span className="review-stars">{"★".repeat(r.rating)}</span>
+                    <button className="btn-danger-outline" onClick={() => deleteReview(r.id)}>
+                      Delete
+                    </button>
+                  </div>
+                  <p className="review-quote" style={{ fontSize: "1.08rem" }}>&ldquo;{r.quote}&rdquo;</p>
+                  <div className="review-author">
+                    <strong>{r.name} &mdash; {r.city}</strong>
+                    <span>{r.product_name}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
           </motion.div>
         )}
 
@@ -897,7 +996,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
             <form onSubmit={createPromo} className="admin-panel" style={{ marginBottom: "1.4rem" }}>
               <h3 style={{ fontFamily: "var(--font-display)", fontSize: "1.5rem", marginBottom: "0.9rem" }}>
-                Create Live Promo Code (Stored in MongoDB Atlas)
+                Create Promo Code
               </h3>
               <div className="promo-create-grid">
                 <div className="form-field">
@@ -1074,7 +1173,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                     </label>
                   </div>
                   <button className="btn btn-primary btn-block" type="submit">
-                    {editingProdId ? "Save Changes to Atlas" : "Publish to MongoDB Atlas"}
+                    {editingProdId ? "Save Changes" : "Publish Product"}
                   </button>
                 </form>
               </motion.div>

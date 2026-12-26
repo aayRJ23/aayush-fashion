@@ -119,11 +119,40 @@ const promoSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+const alertSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    email: { type: String, required: true, lowercase: true, trim: true, index: true },
+    productCode: { type: String, required: true, index: true },
+    productName: { type: String, required: true },
+    alertType: { type: String, enum: ["back_in_stock", "price_drop"], required: true },
+    targetPrice: { type: Number, default: null },
+    originalPriceAtSignup: { type: Number, default: null },
+    notified: { type: Boolean, default: false, index: true },
+    notifiedAt: { type: Date, default: null },
+    deliveryLog: { type: String, default: null }
+  },
+  { timestamps: true }
+);
+
+const idempotencySchema = new mongoose.Schema(
+  {
+    key: { type: String, required: true, unique: true, index: true },
+    endpoint: { type: String, required: true },
+    statusCode: { type: Number, required: true },
+    responseBody: { type: mongoose.Schema.Types.Mixed, required: true },
+    createdAt: { type: Date, default: Date.now, expires: 60 * 60 * 24 }
+  },
+  { versionKey: false }
+);
+
 module.exports = {
   User: mongoose.model("User", userSchema),
   Product: mongoose.model("Product", productSchema),
   Order: mongoose.model("Order", orderSchema),
   Review: mongoose.model("Review", reviewSchema),
   Newsletter: mongoose.model("Newsletter", newsletterSchema),
-  PromoCode: mongoose.model("PromoCode", promoSchema)
+  PromoCode: mongoose.model("PromoCode", promoSchema),
+  PriceStockAlert: mongoose.model("PriceStockAlert", alertSchema),
+  IdempotencyKey: mongoose.model("IdempotencyKey", idempotencySchema)
 };

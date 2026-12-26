@@ -57,25 +57,25 @@ export default function Navbar({
     <>
       <div className="announcement-bar" role="region" aria-label="Promotions">
         <div className="announcement-track">
-          <span>Full-Stack React + Express + MongoDB Atlas Edition</span>
+          <span>Complete Any 3+ Category Look &amp; Save 10% Automatically</span>
           <span className="dot">&bull;</span>
           <span>Free Express Shipping Over &#8377;2,999</span>
           <span className="dot">&bull;</span>
           <span>
-            Use <strong>AAYUSH20</strong> for 20% Off Demo Bag
+            Use <strong>AAYUSH20</strong> for 20% Off Your Bag
           </span>
           <span className="dot">&bull;</span>
-          <span>Real Order History &amp; Admin Studio Enabled</span>
+          <span>14-Day Easy Returns &amp; Exchanges</span>
           <span className="dot">&bull;</span>
-          <span>Full-Stack React + Express + MongoDB Atlas Edition</span>
+          <span>Complete Any 3+ Category Look &amp; Save 10% Automatically</span>
           <span className="dot">&bull;</span>
           <span>Free Express Shipping Over &#8377;2,999</span>
           <span className="dot">&bull;</span>
           <span>
-            Use <strong>AAYUSH20</strong> for 20% Off Demo Bag
+            Use <strong>AAYUSH20</strong> for 20% Off Your Bag
           </span>
           <span className="dot">&bull;</span>
-          <span>Real Order History &amp; Admin Studio Enabled</span>
+          <span>14-Day Easy Returns &amp; Exchanges</span>
         </div>
       </div>
 
@@ -275,7 +275,7 @@ export default function Navbar({
                       jumpSection("catalog");
                     }
                   }}
-                  placeholder="Search MongoDB Atlas catalog: blazers, silk dresses, boots, bags..."
+                  placeholder="Search blazers, silk dresses, leather boots, watches..."
                 />
                 {search && (
                   <button className="btn-text" onClick={() => onSearchChange("")}>

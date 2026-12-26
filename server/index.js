@@ -6,7 +6,16 @@ const cors = require("cors");
 const fs = require("fs");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
-const { User, Product, Order, Review, Newsletter, PromoCode } = require("./models");
+const {
+  User,
+  Product,
+  Order,
+  Review,
+  Newsletter,
+  PromoCode,
+  PriceStockAlert,
+  IdempotencyKey
+} = require("./models");
 const {
   connectDB,
   hashPassword,
@@ -18,6 +27,31 @@ const {
   serializeReview
 } = require("./config/db");
 const { STORE_HERO_SLIDES, STORE_CATEGORIES } = require("./seed/catalog");
+const { FREE_SHIPPING_THRESHOLD, SHIPPING_FEE, computeOrderTotals } = require("./services/pricing");
+const { sendOrderConfirmationEmail, sendProductAlertEmail } = require("./services/email");
+const {
+  securityHeaders,
+  sanitizeBody,
+  createRateLimiter,
+  validateEmail,
+  validateAlertInput,
+  validateSizeRecommendInput
+} = require("./middleware/security");
+const {
+  registerSSE,
+  broadcastOrderEvent,
+  broadcastAdminAlert,
+  getSSEClientCount
+} = require("./services/realtime");
+const {
+  semanticSearchProducts,
+  buildOutfitFromCatalog,
+  recommendSize,
+  analyzeReviewSentiment,
+  runStylistChat,
+  analyzeVisualSearch,
+  generateAdminCopilot
+} = require("./services/ai");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
@@ -26,8 +60,6 @@ const PROMO_CODES = {
   AAYUSH20: 0.2,
   WELCOME10: 0.1
 };
-const FREE_SHIPPING_THRESHOLD = 2999;
-const SHIPPING_FEE = 149;
 const ORDER_STATUSES = ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"];
 const SANDBOX_SECRET = crypto
   .createHash("sha256")
@@ -97,10 +129,10 @@ async function prepareOrderInput(body) {
     const dbPromo = await PromoCode.findOne({ code: normalizedPromo, active: true }).lean();
     if (dbPromo) promoRate = dbPromo.discountPercent / 100;
   }
-  const discount = Math.round(subtotal * promoRate);
-  const afterDiscount = Math.max(0, subtotal - discount);
-  const shippingFee = afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
-  const total = afterDiscount + shippingFee;
+  const totals = computeOrderTotals(
+    resolvedItems.map((r) => ({ unitPrice: r.prod.price, qty: r.qty, category: r.prod.category })),
+    promoRate
+  );
 
   return {
     name,
@@ -109,27 +141,97 @@ async function prepareOrderInput(body) {
     city,
     address,
     resolvedItems,
-    promoCode: promoRate > 0 ? normalizedPromo : null,
-    subtotal,
-    discount,
-    shippingFee,
-    total,
+    promoCode:
+      totals.discountType === "bundle"
+        ? "LOOK10"
+        : totals.discountType === "promo"
+        ? normalizedPromo
+        : null,
+    discountType: totals.discountType,
+    subtotal: totals.subtotal,
+    discount: totals.discount,
+    shippingFee: totals.shippingFee,
+    total: totals.total,
     orderCode: "AF-" + crypto.randomInt(100000, 999999)
   };
 }
 
+// Atomic conditional stock decrement with rollback on partial failure
 async function decrementOrderStock(orderItems) {
+  const decremented = [];
   for (const item of orderItems || []) {
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    await Product.updateOne(
+    const updated = await Product.findOneAndUpdate(
       { code: item.productId, stock: { $gte: qty } },
-      { $inc: { stock: -qty } }
+      { $inc: { stock: -qty } },
+      { new: true }
     );
+    if (!updated) {
+      // Roll back previously decremented items so inventory stays consistent
+      for (const prev of decremented) {
+        await Product.updateOne({ code: prev.code }, { $inc: { stock: prev.qty } });
+      }
+      return { ok: false, failedProductId: item.productId, failedName: item.name };
+    }
+    decremented.push({ code: item.productId, qty });
   }
+  return { ok: true };
 }
 
+async function checkAndTriggerAlerts(productDoc, oldPrice, oldStock) {
+  const triggered = [];
+  if (oldStock <= 0 && productDoc.stock > 0) {
+    const stockAlerts = await PriceStockAlert.find({
+      productCode: productDoc.code,
+      alertType: "back_in_stock",
+      notified: false
+    });
+    for (const al of stockAlerts) {
+      const emailRes = await sendProductAlertEmail(al, productDoc, oldPrice);
+      al.notified = true;
+      al.notifiedAt = new Date();
+      al.deliveryLog = emailRes.status;
+      await al.save();
+      triggered.push(al);
+    }
+  }
+  if (productDoc.price < oldPrice) {
+    const priceAlerts = await PriceStockAlert.find({
+      productCode: productDoc.code,
+      alertType: "price_drop",
+      notified: false
+    });
+    for (const al of priceAlerts) {
+      if (!al.targetPrice || productDoc.price <= al.targetPrice) {
+        const emailRes = await sendProductAlertEmail(al, productDoc, oldPrice);
+        al.notified = true;
+        al.notifiedAt = new Date();
+        al.deliveryLog = emailRes.status;
+        await al.save();
+        triggered.push(al);
+      }
+    }
+  }
+  if (triggered.length) {
+    broadcastAdminAlert("alerts_triggered", {
+      count: triggered.length,
+      productName: productDoc.name,
+      message: `${triggered.length} customer alert(s) triggered for ${productDoc.name}.`
+    });
+  }
+  return triggered.length;
+}
+
+const apiLimiter = createRateLimiter({ windowMs: 60_000, max: 180, message: "Rate limit exceeded. Try again shortly." });
+const authLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: "Too many auth attempts. Please wait a minute." });
+const aiLimiter = createRateLimiter({ windowMs: 60_000, max: 35, message: "AI request limit reached. Please pause for a moment." });
+
+app.use(securityHeaders);
 app.use(cors());
+app.use("/api/ai/visual-search", express.json({ limit: "6mb" }));
 app.use(express.json({ limit: "1mb" }));
+app.use(sanitizeBody);
+app.use("/api/", apiLimiter);
 
 // Attach authenticated user if Bearer token is valid
 async function authOptional(req, _res, next) {
@@ -221,6 +323,43 @@ app.get("/api/products", async (req, res) => {
   res.json({ products: docs.map(serializeProduct), total: docs.length });
 });
 
+app.get("/api/products/recommendations", async (req, res) => {
+  const recentIds = String(req.query.recent || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const favCats = String(req.query.categories || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const allDocs = await Product.find({}).sort({ rating: -1, reviews: -1 }).lean();
+  const all = allDocs.map(serializeProduct);
+  const byId = new Map(all.map((p) => [p.id, p]));
+  const recentlyViewed = recentIds.map((id) => byId.get(id)).filter(Boolean);
+
+  const recentSet = new Set(recentIds);
+  const inferredCats = favCats.length
+    ? favCats
+    : [...new Set(recentlyViewed.map((p) => p.category))];
+
+  const forYou = all
+    .filter((p) => !recentSet.has(p.id))
+    .map((p) => {
+      let score = Number(p.rating || 4.5);
+      if (inferredCats.includes(p.category)) score += 3;
+      if (p.isNew) score += 0.8;
+      if (p.isOffer) score += 0.5;
+      return { p, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map((x) => x.p);
+
+  res.json({ recentlyViewed, forYou });
+});
+
 app.get("/api/products/:id", async (req, res) => {
   const doc = await Product.findOne({ code: req.params.id }).lean();
   if (!doc) return res.status(404).json({ error: "Product not found." });
@@ -230,7 +369,7 @@ app.get("/api/products/:id", async (req, res) => {
 // =============================================================
 // AUTH
 // =============================================================
-app.post("/api/auth/register", async (req, res) => {
+app.post("/api/auth/register", authLimiter, async (req, res) => {
   const name = String(req.body?.name || "").trim();
   const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
@@ -257,7 +396,7 @@ app.post("/api/auth/register", async (req, res) => {
   res.status(201).json({ token, user });
 });
 
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", authLimiter, async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
 
@@ -268,6 +407,52 @@ app.post("/api/auth/login", async (req, res) => {
   const user = { id: String(row._id), name: row.name, email: row.email, role: row.role };
   const token = signToken({ sub: user.id, role: user.role });
   res.json({ token, user });
+});
+
+app.get("/api/auth/config", (_req, res) => {
+  const googleClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  res.json({ googleConfigured: Boolean(googleClientId), googleClientId: googleClientId || null });
+});
+
+app.post("/api/auth/google", authLimiter, async (req, res) => {
+  const googleClientId = String(process.env.GOOGLE_CLIENT_ID || "").trim();
+  if (!googleClientId) {
+    return res.status(503).json({
+      error: "Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID in server/.env to enable live Google Sign-In."
+    });
+  }
+  const idToken = String(req.body?.idToken || "").trim();
+  if (!idToken) return res.status(400).json({ error: "Google ID token is required." });
+  try {
+    const verifyRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+    );
+    if (!verifyRes.ok) return res.status(401).json({ error: "Invalid Google token." });
+    const info = await verifyRes.json();
+    if (info.aud !== googleClientId) {
+      return res.status(401).json({ error: "Token audience mismatch." });
+    }
+    const email = validateEmail(info.email);
+    if (!email || String(info.email_verified) !== "true") {
+      return res.status(401).json({ error: "Verified Google email required." });
+    }
+    let user = await User.findOne({ email });
+    if (!user) {
+      user = await User.create({
+        name: String(info.name || email.split("@")[0]).slice(0, 80),
+        email,
+        passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
+        role: "customer"
+      });
+    }
+    const token = signToken({ sub: String(user._id), role: user.role });
+    res.json({
+      token,
+      user: { id: String(user._id), name: user.name, email: user.email, role: user.role }
+    });
+  } catch {
+    res.status(502).json({ error: "Failed to verify Google Sign-In." });
+  }
 });
 
 app.get("/api/auth/me", requireAuth, (req, res) => {
@@ -337,6 +522,18 @@ app.get("/api/payments/config", (_req, res) => {
 });
 
 app.post("/api/payments/razorpay/create-order", async (req, res) => {
+  const idemKey = String(req.headers["x-idempotency-key"] || "").trim().slice(0, 120);
+  if (idemKey) {
+    const cached = await IdempotencyKey.findOne({
+      key: idemKey,
+      endpoint: "/api/payments/razorpay/create-order"
+    }).lean();
+    if (cached) {
+      res.setHeader("X-Idempotent-Replay", "true");
+      return res.status(cached.statusCode).json(cached.responseBody);
+    }
+  }
+
   const prep = await prepareOrderInput(req.body);
   if (prep.error) return res.status(prep.status).json({ error: prep.error });
 
@@ -412,7 +609,7 @@ app.post("/api/payments/razorpay/create-order", async (req, res) => {
   // Safe non-payable payload so scanning the test QR never triggers a real UPI debit
   const qrPayload = `AAYUSH-FASHION-TEST-RECEIPT|ORDER:${order.orderCode}|RZP:${razorpayOrderId}|AMT:INR ${order.total}|MODE:TEST-NO-REAL-PAYMENT`;
 
-  res.status(201).json({
+  const responseBody = {
     mode: gateway,
     isTestMode: cfg.isTestMode,
     keyId: cfg.keyId,
@@ -421,7 +618,15 @@ app.post("/api/payments/razorpay/create-order", async (req, res) => {
     currency: "INR",
     qrPayload,
     order: serializeOrder(order)
-  });
+  };
+  if (idemKey) {
+    await IdempotencyKey.findOneAndUpdate(
+      { key: idemKey },
+      { key: idemKey, endpoint: "/api/payments/razorpay/create-order", statusCode: 201, responseBody },
+      { upsert: true }
+    );
+  }
+  res.status(201).json(responseBody);
 });
 
 app.post("/api/payments/razorpay/verify", async (req, res) => {
@@ -508,8 +713,15 @@ app.post("/api/payments/razorpay/verify", async (req, res) => {
   );
 
   if (updated) {
-    await decrementOrderStock(updated.items);
-    return res.json({ ok: true, order: serializeOrder(updated) });
+    const stockRes = await decrementOrderStock(updated.items);
+    const serialized = serializeOrder(updated);
+    sendOrderConfirmationEmail(serialized).catch(() => {});
+    broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
+    return res.json({
+      ok: true,
+      stockWarning: stockRes.ok ? null : `Low stock on ${stockRes.failedName}`,
+      order: serialized
+    });
   }
 
   const latest = await Order.findById(order._id);
@@ -542,11 +754,36 @@ app.post("/api/payments/razorpay/failed", async (req, res) => {
 // ORDERS (COD & LEGACY CHECKOUT — SERVER-SIDE TOTALS)
 // =============================================================
 app.post("/api/orders", async (req, res) => {
+  const idemKey = String(req.headers["x-idempotency-key"] || "").trim().slice(0, 120);
+  if (idemKey) {
+    const cached = await IdempotencyKey.findOne({ key: idemKey, endpoint: "/api/orders" }).lean();
+    if (cached) {
+      res.setHeader("X-Idempotent-Replay", "true");
+      return res.status(cached.statusCode).json(cached.responseBody);
+    }
+  }
+
   const prep = await prepareOrderInput(req.body);
   if (prep.error) return res.status(prep.status).json({ error: prep.error });
 
   const requestedMethod = req.body?.paymentMethod;
   const safeMethod = ["cod", "card", "upi"].includes(requestedMethod) ? requestedMethod : "cod";
+
+  const orderItems = prep.resolvedItems.map((r) => ({
+    productId: r.prod.code,
+    name: r.prod.name,
+    image: r.prod.image,
+    size: r.size,
+    quantity: r.qty,
+    unitPrice: r.prod.price
+  }));
+
+  const stockResult = await decrementOrderStock(orderItems);
+  if (!stockResult.ok) {
+    return res.status(409).json({
+      error: `Sorry, "${stockResult.failedName}" does not have enough stock remaining.`
+    });
+  }
 
   const order = await Order.create({
     orderCode: prep.orderCode,
@@ -566,18 +803,21 @@ app.post("/api/orders", async (req, res) => {
     shippingFee: prep.shippingFee,
     total: prep.total,
     status: "Placed",
-    items: prep.resolvedItems.map((r) => ({
-      productId: r.prod.code,
-      name: r.prod.name,
-      image: r.prod.image,
-      size: r.size,
-      quantity: r.qty,
-      unitPrice: r.prod.price
-    }))
+    items: orderItems
   });
 
-  await decrementOrderStock(order.items);
-  res.status(201).json({ order: serializeOrder(order) });
+  const serialized = serializeOrder(order);
+  const responseBody = { order: serialized };
+  if (idemKey) {
+    await IdempotencyKey.findOneAndUpdate(
+      { key: idemKey },
+      { key: idemKey, endpoint: "/api/orders", statusCode: 201, responseBody },
+      { upsert: true }
+    );
+  }
+  sendOrderConfirmationEmail(serialized).catch(() => {});
+  broadcastOrderEvent("order_created", { ...serialized, userId: order.userId });
+  res.status(201).json(responseBody);
 });
 
 app.get("/api/orders/mine", requireAuth, async (req, res) => {
@@ -860,7 +1100,9 @@ app.patch("/api/admin/orders/:id/status", requireAdmin, async (req, res) => {
   }
   const updated = await Order.findByIdAndUpdate(req.params.id, { status }, { new: true }).lean();
   if (!updated) return res.status(404).json({ error: "Order not found." });
-  res.json({ order: serializeOrder(updated) });
+  const serialized = serializeOrder(updated);
+  broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
+  res.json({ order: serialized });
 });
 
 app.post("/api/admin/products", requireAdmin, async (req, res) => {
@@ -896,6 +1138,8 @@ app.post("/api/admin/products", requireAdmin, async (req, res) => {
 app.put("/api/admin/products/:id", requireAdmin, async (req, res) => {
   const existing = await Product.findOne({ code: req.params.id });
   if (!existing) return res.status(404).json({ error: "Product not found." });
+  const oldPrice = existing.price;
+  const oldStock = existing.stock;
   const b = req.body || {};
   if (b.name !== undefined) existing.name = String(b.name).trim();
   if (b.category !== undefined) existing.category = String(b.category).trim();
@@ -908,7 +1152,8 @@ app.put("/api/admin/products/:id", requireAdmin, async (req, res) => {
   if (b.color !== undefined) existing.color = String(b.color).trim();
   if (b.description !== undefined) existing.description = String(b.description).trim();
   await existing.save();
-  res.json({ product: serializeProduct(existing) });
+  const alertsTriggered = await checkAndTriggerAlerts(existing, oldPrice, oldStock);
+  res.json({ product: serializeProduct(existing), alertsTriggered });
 });
 
 app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
@@ -918,113 +1163,217 @@ app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
 });
 
 // =============================================================
-// LIVE MONGODB ATLAS CONCIERGE CHATBOT
+// REAL-TIME ORDER STATUS PUSH (SERVER-SENT EVENTS)
 // =============================================================
-app.post("/api/chat", async (req, res) => {
-  const raw = String(req.body?.message || "").trim();
-  const q = raw.toLowerCase();
+app.get("/api/events/orders", (req, res) => {
+  const orderCode = req.query.orderCode ? String(req.query.orderCode) : null;
+  const tokenFromQuery = req.query.token ? String(req.query.token) : "";
+  let role = req.user?.role || "public";
+  let userId = req.user?.id || null;
 
-  const orderMatch = raw.match(/#?AF-(\d{4,6})/i);
-  if (orderMatch) {
-    const code = `AF-${orderMatch[1]}`;
-    const row = await Order.findOne({ orderCode: code }).lean();
-    if (row) {
-      return res.json({
-        reply: `Order **#${row.orderCode}** MongoDB Atlas se mil gaya!\nStatus: **${row.status}**\nTotal: ₹${row.total.toLocaleString("en-IN")} • City: ${row.shippingCity}`,
-        actions: [{ label: "Open My Orders", type: "view", value: "orders" }]
-      });
-    }
-    return res.json({
-      reply: `Atlas database mein **#${code}** nahi mila. Sample tracking ID **#AF-854210** try karo!`,
-      actions: [{ label: "Track #AF-854210", type: "prompt", value: "Track #AF-854210" }]
-    });
-  }
-
-  if (/^(hi|hello|hey|namaste|hii+|yo|hola)\b/.test(q)) {
-    return res.json({
-      reply: "Namaste! Main **Aayush Stylist** hoon — live **MongoDB Atlas** database se connected concierge. Outfits, offers, sizes, ya real order tracking — kya help karun?",
-      actions: [
-        { label: "Best Offers", type: "prompt", value: "Show best offers" },
-        { label: "Track #AF-854210", type: "prompt", value: "Track #AF-854210" }
-      ]
-    });
-  }
-
-  if (/(offer|sale|discount|promo|coupon|code|deal|aayush20|welcome10)/.test(q)) {
-    const deals = await Product.find({ isOffer: true }).sort({ rating: -1 }).limit(3).lean();
-    return res.json({
-      reply: "Abhi 2 live demo codes chal rahe hain: **AAYUSH20** (20% off) & **WELCOME10** (10% off). Top markdown picks:",
-      products: deals.map(serializeProduct),
-      actions: [
-        { label: "Apply AAYUSH20", type: "promo", value: "AAYUSH20" },
-        { label: "Apply WELCOME10", type: "promo", value: "WELCOME10" }
-      ]
-    });
-  }
-
-  const catMap = [
-    ["Men", /\b(men|mens|man|blazer|shirt|jacket|jeans|suit)\b/],
-    ["Women", /\b(women|womens|woman|dress|gown|coat|poncho|lady|ladies)\b/],
-    ["Kids", /\b(kid|kids|child|baby|toddler|frock|romper)\b/],
-    ["Footwear", /\b(shoe|shoes|sneaker|sneakers|boot|boots|heel|heels|footwear|runner|oxford)\b/],
-    ["Accessories", /\b(bag|handbag|tote|watch|sunglass|belt|necklace|jewel|accessor)/]
-  ];
-  for (const [cat, re] of catMap) {
-    if (re.test(q)) {
-      const items = await Product.find({ category: cat }).sort({ rating: -1, reviews: -1 }).limit(3).lean();
-      return res.json({
-        reply: `${cat} collection se MongoDB Atlas ke top-rated pieces:`,
-        products: items.map(serializeProduct),
-        actions: [{ label: `Browse All ${cat}`, type: "category", value: cat }]
-      });
+  if (!req.user && tokenFromQuery) {
+    const payload = verifyToken(tokenFromQuery);
+    if (payload?.sub) {
+      userId = String(payload.sub);
+      role = payload.role || "customer";
     }
   }
+  registerSSE(req, res, { orderCode, userId, role });
+});
 
-  if (/(ship|shipping|deliver|return|exchange|refund|free)/.test(q)) {
-    return res.json({
-      reply: "**Shipping & Returns:** ₹2,999+ ke orders par free express shipping (warna ₹149). 14-day complimentary exchange available."
-    });
-  }
+// =============================================================
+// PRICE DROP & BACK-IN-STOCK ALERTS
+// =============================================================
+app.post("/api/alerts", aiLimiter, async (req, res) => {
+  const validated = validateAlertInput(req.body);
+  if (validated.error) return res.status(400).json({ error: validated.error });
+  const { email, productCode, alertType, targetPrice } = validated.data;
 
-  if (/(size|fit|chart|medium|large|small|xl)/.test(q)) {
-    return res.json({
-      reply: "**Quick Size Guide:** XS (34\") • S (36-38\") • M (39-40\") • L (41-42\") • XL (43-45\"). Relaxed fit ke liye ek size up chuno!"
-    });
-  }
+  const prod = await Product.findOne({ code: productCode }).lean();
+  if (!prod) return res.status(404).json({ error: "Product not found." });
 
-  if (/(track|order|status)/.test(q)) {
-    return res.json({
-      reply: "Real MongoDB Atlas order status dekhne ke liye ID bhejo — jaise **#AF-854210**!",
-      actions: [
-        { label: "Track #AF-854210", type: "prompt", value: "Track #AF-854210" },
-        { label: "Open My Orders", type: "view", value: "orders" }
-      ]
-    });
-  }
-
-  const words = q.split(/\s+/).filter((w) => w.length >= 3);
-  if (words.length) {
-    const regexes = words.map((w) => new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
-    const matches = await Product.find({
-      $or: regexes.flatMap((re) => [{ name: re }, { category: re }, { color: re }])
-    })
-      .limit(3)
-      .lean();
-    if (matches.length) {
-      return res.json({
-        reply: "Live Atlas catalog mein mujhe yeh matching pieces mile:",
-        products: matches.map(serializeProduct)
-      });
-    }
-  }
-
-  return res.json({
-    reply: "Try poochhna: **\"Offers\"**, **\"Men\"**, **\"Women\"**, **\"Kids\"**, **\"Footwear\"**, **\"Shipping\"**, ya **\"Track #AF-854210\"**!",
-    actions: [
-      { label: "Offers", type: "prompt", value: "Show best offers" },
-      { label: "New Arrivals", type: "category", value: "All" }
-    ]
+  const existing = await PriceStockAlert.findOne({
+    email,
+    productCode,
+    alertType,
+    notified: false
   });
+  if (existing) {
+    return res.json({
+      ok: true,
+      alreadySubscribed: true,
+      message: `You already have an active ${alertType === "price_drop" ? "price-drop" : "back-in-stock"} alert for ${prod.name}.`,
+      alert: existing
+    });
+  }
+
+  const created = await PriceStockAlert.create({
+    userId: req.user ? req.user.id : null,
+    email,
+    productCode: prod.code,
+    productName: prod.name,
+    alertType,
+    targetPrice: targetPrice || (alertType === "price_drop" ? Math.round(prod.price * 0.9) : null),
+    originalPriceAtSignup: prod.price
+  });
+
+  res.status(201).json({
+    ok: true,
+    message:
+      alertType === "price_drop"
+        ? `Price-drop alert set! We'll notify ${email} when ${prod.name} drops below ₹${created.targetPrice.toLocaleString("en-IN")}.`
+        : `Back-in-stock alert set! We'll notify ${email} as soon as ${prod.name} is restocked.`,
+    alert: created
+  });
+});
+
+app.get("/api/alerts/mine", requireAuth, async (req, res) => {
+  const rows = await PriceStockAlert.find({
+    $or: [{ userId: req.user.id }, { email: req.user.email.toLowerCase() }]
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+  res.json({ alerts: rows });
+});
+
+app.get("/api/admin/alerts", requireAdmin, async (_req, res) => {
+  const rows = await PriceStockAlert.find({}).sort({ createdAt: -1 }).limit(100).lean();
+  res.json({ alerts: rows });
+});
+
+app.delete("/api/admin/alerts/:id", requireAdmin, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid alert ID." });
+  }
+  await PriceStockAlert.deleteOne({ _id: req.params.id });
+  res.json({ ok: true });
+});
+
+// =============================================================
+// SEMANTIC / HYBRID FASHION SEARCH
+// =============================================================
+app.get("/api/search/semantic", async (req, res) => {
+  const query = String(req.query.q || "").trim();
+  const docs = await Product.find({}).lean();
+  const catalog = docs.map(serializeProduct);
+  if (!query) {
+    return res.json({ query: "", inferredBudget: null, inferredCategory: null, results: catalog });
+  }
+  const result = semanticSearchProducts(catalog, query, { limit: 24 });
+  res.json(result);
+});
+
+// =============================================================
+// AI FEATURES SUITE (GEMINI FUNCTION CALLING + VISION + FALLBACK)
+// =============================================================
+app.post("/api/ai/visual-search", aiLimiter, async (req, res) => {
+  const { imageBase64, mimeType, filename, hint } = req.body || {};
+  if (!imageBase64 && !hint && !filename) {
+    return res.status(400).json({ error: "Please upload an image or provide style keywords." });
+  }
+  const docs = await Product.find({}).lean();
+  const catalog = docs.map(serializeProduct);
+  const result = await analyzeVisualSearch({ imageBase64, mimeType, filename, hint, catalog });
+  res.json(result);
+});
+
+app.get("/api/ai/outfit/:code", aiLimiter, async (req, res) => {
+  const anchorDoc = await Product.findOne({ code: req.params.code }).lean();
+  if (!anchorDoc) return res.status(404).json({ error: "Product not found." });
+  const docs = await Product.find({}).lean();
+  const catalog = docs.map(serializeProduct);
+  const anchor = serializeProduct(anchorDoc);
+  const budget = req.query.budget ? Number(req.query.budget) : null;
+  const outfit = buildOutfitFromCatalog(anchor, catalog, budget);
+  res.json({ outfit, aiMode: process.env.GEMINI_API_KEY ? "gemini-ready" : "style-engine" });
+});
+
+app.post("/api/ai/size-recommend", aiLimiter, (req, res) => {
+  const validated = validateSizeRecommendInput(req.body);
+  if (validated.error) return res.status(400).json({ error: validated.error });
+  res.json(recommendSize(validated.data));
+});
+
+app.get("/api/ai/reviews/summary", async (req, res) => {
+  const productName = String(req.query.productName || "").trim();
+  const allReviews = await Review.find({}).sort({ createdAt: -1 }).lean();
+  const filtered = productName
+    ? allReviews.filter((r) => String(r.productName || "").toLowerCase().includes(productName.toLowerCase()))
+    : allReviews;
+  const summary = analyzeReviewSentiment(filtered.length ? filtered : allReviews, productName || null);
+  res.json({
+    ...summary,
+    scopedToProduct: Boolean(productName && filtered.length)
+  });
+});
+
+app.get("/api/admin/ai-copilot", requireAdmin, async (_req, res) => {
+  const [products, orders, reviews, promos] = await Promise.all([
+    Product.find({}).lean(),
+    Order.find({}).lean(),
+    Review.find({}).lean(),
+    PromoCode.find({}).lean()
+  ]);
+
+  const catMap = {};
+  const prodCatMap = {};
+  products.forEach((p) => {
+    prodCatMap[p.code] = p.category;
+  });
+  let revenue = 0;
+  for (const o of orders) {
+    if (o.status === "Cancelled") continue;
+    revenue += o.total;
+    for (const item of o.items || []) {
+      const cat = prodCatMap[item.productId] || "Other";
+      catMap[cat] = (catMap[cat] || 0) + item.unitPrice * item.quantity;
+    }
+  }
+
+  const copilot = await generateAdminCopilot({
+    stats: { revenue, ordersCount: orders.length, catRevenue: catMap },
+    products: products.map(serializeProduct),
+    orders,
+    reviews,
+    promos
+  });
+
+  res.json({ ...copilot, liveSSEClients: getSSEClientCount() });
+});
+
+// =============================================================
+// AI PERSONAL STYLIST CONCIERGE CHATBOT (FUNCTION CALLING + DB)
+// =============================================================
+app.post("/api/chat", aiLimiter, async (req, res) => {
+  const raw = String(req.body?.message || "").trim();
+  if (!raw) return res.status(400).json({ error: "Please enter a message." });
+
+  const prodDocs = await Product.find({}).sort({ rating: -1 }).lean();
+  const catalog = prodDocs.map(serializeProduct);
+
+  const response = await runStylistChat({
+    message: raw,
+    catalog,
+    trackOrderFn: async (code) => {
+      const clean = String(code || "").replace(/^#/, "").trim().toUpperCase();
+      const row = await Order.findOne({ orderCode: clean }).lean();
+      return row
+        ? {
+            orderCode: row.orderCode,
+            status: row.status,
+            paymentStatus: row.paymentStatus || (row.paymentMethod === "cod" ? "COD" : "Paid"),
+            total: row.total,
+            shippingCity: row.shippingCity
+          }
+        : null;
+    },
+    getPromosFn: async () => {
+      const rows = await PromoCode.find({ active: true }).lean();
+      return rows.map((p) => ({ code: p.code, discountPercent: p.discountPercent, label: p.label }));
+    }
+  });
+
+  res.json(response);
 });
 
 // Express async error handler

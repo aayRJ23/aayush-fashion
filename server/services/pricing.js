@@ -1,0 +1,52 @@
+// Pure pricing helpers shared by Express checkout routes & automated tests
+const FREE_SHIPPING_THRESHOLD = 2999;
+const SHIPPING_FEE = 149;
+const BUNDLE_MIN_CATEGORIES = 3;
+const BUNDLE_DISCOUNT_RATE = 0.1;
+
+function computeOrderTotals(lineItems, promoRate = 0) {
+  const safePromoRate = Math.min(0.8, Math.max(0, Number(promoRate) || 0));
+  const items = lineItems || [];
+
+  const subtotal = items.reduce((sum, item) => {
+    const unit = Math.max(0, Number(item.unitPrice) || 0);
+    const qty = Math.min(20, Math.max(1, Math.floor(Number(item.qty ?? item.quantity) || 1)));
+    return sum + unit * qty;
+  }, 0);
+
+  const distinctCategories = new Set(
+    items.map((i) => String(i.category || "").trim()).filter(Boolean)
+  );
+  const bundleEligible = distinctCategories.size >= BUNDLE_MIN_CATEGORIES;
+  const bundleRate = bundleEligible ? BUNDLE_DISCOUNT_RATE : 0;
+
+  // Apply the best single privilege (promo code vs Complete Look 10% bundle)
+  const useBundle = bundleRate > safePromoRate;
+  const effectiveRate = useBundle ? bundleRate : safePromoRate;
+  const discountType = effectiveRate === 0 ? "none" : useBundle ? "bundle" : "promo";
+
+  const discount = Math.round(subtotal * effectiveRate);
+  const afterDiscount = Math.max(0, subtotal - discount);
+  const shippingFee = subtotal === 0 || afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
+  const total = afterDiscount + shippingFee;
+
+  return {
+    subtotal,
+    discount,
+    discountType,
+    bundleEligible,
+    bundleDiscountPercent: bundleEligible ? Math.round(BUNDLE_DISCOUNT_RATE * 100) : 0,
+    shippingFee,
+    total,
+    promoRate: safePromoRate,
+    effectiveRate
+  };
+}
+
+module.exports = {
+  FREE_SHIPPING_THRESHOLD,
+  SHIPPING_FEE,
+  BUNDLE_MIN_CATEGORIES,
+  BUNDLE_DISCOUNT_RATE,
+  computeOrderTotals
+};
