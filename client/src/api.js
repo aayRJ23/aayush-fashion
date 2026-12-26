@@ -24,11 +24,25 @@ export async function apiRequest(path, options = {}) {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {})
   };
-  const res = await fetch(path, {
-    ...options,
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined
-  });
+  const timeoutMs = options.timeoutMs || 18000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetch(path, {
+      ...options,
+      headers,
+      signal: controller.signal,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error("Request timed out. Please try again or use Google Sign-In.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   let data = null;
   try {
     data = await res.json();

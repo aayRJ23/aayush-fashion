@@ -793,40 +793,45 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                   : "Sign In with OTP"}
               </h2>
 
-              <div className="auth-tabs">
+              {mode !== "otp" ? (
+                <div className="auth-tabs">
+                  <button
+                    className={`auth-tab ${mode === "login" ? "active" : ""}`}
+                    onClick={() => {
+                      setMode("login");
+                      setError("");
+                      setInfoMsg("");
+                    }}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    className={`auth-tab ${mode === "register" ? "active" : ""}`}
+                    onClick={() => {
+                      setMode("register");
+                      setError("");
+                      setInfoMsg("");
+                    }}
+                  >
+                    Register
+                  </button>
+                </div>
+              ) : (
                 <button
-                  className={`auth-tab ${mode === "login" ? "active" : ""}`}
+                  type="button"
+                  className="btn-text"
+                  style={{ marginBottom: "0.9rem", fontSize: "0.8rem" }}
                   onClick={() => {
                     setMode("login");
-                    setError("");
-                    setInfoMsg("");
-                  }}
-                >
-                  Sign In
-                </button>
-                <button
-                  className={`auth-tab ${mode === "register" ? "active" : ""}`}
-                  onClick={() => {
-                    setMode("register");
-                    setError("");
-                    setInfoMsg("");
-                  }}
-                >
-                  Register
-                </button>
-                <button
-                  className={`auth-tab ${mode === "otp" ? "active" : ""}`}
-                  onClick={() => {
-                    setMode("otp");
-                    setError("");
-                    setInfoMsg("");
                     setOtpSent(false);
                     setOtpCode("");
+                    setError("");
+                    setInfoMsg("");
                   }}
                 >
-                  Email OTP
+                  &larr; Back to Email &amp; Password
                 </button>
-              </div>
+              )}
 
               {mode === "otp" ? (
                 <form
@@ -921,24 +926,50 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                 <span>or</span>
               </div>
 
-              {googleCfg.googleConfigured ? (
-                <div ref={googleBtnRef} style={{ display: "flex", justifyContent: "center", minHeight: 42 }} />
-              ) : (
-                <button
-                  type="button"
-                  className="google-auth-btn"
-                  onClick={() => setGoogleNotice(true)}
-                  aria-label="Continue with Google"
-                >
-                  <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-                    <path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303C33.654 32.657 29.223 36 24 36c-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
-                    <path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/>
-                    <path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/>
-                    <path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/>
-                  </svg>
-                  <span>Continue with Google</span>
-                </button>
-              )}
+              <div className="auth-social-stack">
+                {mode !== "otp" && (
+                  <button
+                    type="button"
+                    className="auth-provider-btn"
+                    onClick={() => {
+                      setMode("otp");
+                      setOtpSent(false);
+                      setOtpCode("");
+                      setError("");
+                      setInfoMsg("");
+                    }}
+                  >
+                    <span className="auth-provider-icon" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                        <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" stroke="#a67c46" strokeWidth="1.9" />
+                        <path d="M3.8 6.5L12 12.8L20.2 6.5" stroke="#a67c46" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </span>
+                    <span className="auth-provider-text">Continue with Email OTP</span>
+                  </button>
+                )}
+
+                {googleCfg.googleConfigured ? (
+                  <div ref={googleBtnRef} className="google-gsi-slot" />
+                ) : (
+                  <button
+                    type="button"
+                    className="auth-provider-btn"
+                    onClick={() => setGoogleNotice(true)}
+                    aria-label="Continue with Google"
+                  >
+                    <span className="auth-provider-icon" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 48 48">
+                        <path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303C33.654 32.657 29.223 36 24 36c-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
+                        <path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/>
+                        <path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/>
+                        <path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/>
+                      </svg>
+                    </span>
+                    <span className="auth-provider-text">Continue with Google</span>
+                  </button>
+                )}
+              </div>
 
               {googleNotice && (
                 <motion.p

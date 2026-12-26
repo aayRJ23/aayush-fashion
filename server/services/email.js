@@ -1,24 +1,29 @@
 // Unified Transactional Email Service
-// Priority: 1) Free Gmail SMTP App Password (nodemailer)  2) Resend HTTP API  3) Graceful log queue
+// Priority (HTTPS port 443 first so Render Free Tier never blocks it!):
+//   1) Brevo HTTPS API (BREVO_API_KEY — FREE 300/day to ANY email, works on Render!)
+//   2) Resend HTTPS API (RESEND_API_KEY — FREE 100/day, works on Render!)
+//   3) Free Gmail SMTP App Password (SMTP_USER + SMTP_PASS — fast timeout if host blocks port 465/587)
 
+const BREVO_API_KEY = () => String(process.env.BREVO_API_KEY || "").trim();
+const RESEND_API_KEY = () => String(process.env.RESEND_API_KEY || "").trim();
 const SMTP_HOST = () => String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
 const SMTP_PORT = () => Number(process.env.SMTP_PORT || 465);
 const SMTP_USER = () => String(process.env.SMTP_USER || "").trim();
 const SMTP_PASS = () => String(process.env.SMTP_PASS || "").replace(/\s+/g, "").trim();
-const RESEND_API_KEY = () => String(process.env.RESEND_API_KEY || "").trim();
+const SENDER_EMAIL = () =>
+  String(process.env.EMAIL_FROM_ADDRESS || SMTP_USER() || "onboarding@resend.dev").trim();
+const SENDER_NAME = () => String(process.env.EMAIL_FROM_NAME || "Aayush Fashion").trim();
 const EMAIL_FROM = () =>
-  String(
-    process.env.EMAIL_FROM ||
-      (SMTP_USER() ? `Aayush Fashion <${SMTP_USER()}>` : "Aayush Fashion <onboarding@resend.dev>")
-  ).trim();
+  String(process.env.EMAIL_FROM || `${SENDER_NAME()} <${SENDER_EMAIL()}>`).trim();
 
 function isEmailConfigured() {
-  return Boolean((SMTP_USER() && SMTP_PASS()) || RESEND_API_KEY());
+  return Boolean(BREVO_API_KEY() || RESEND_API_KEY() || (SMTP_USER() && SMTP_PASS()));
 }
 
 function getEmailProvider() {
+  if (BREVO_API_KEY()) return "brevo-https";
+  if (RESEND_API_KEY()) return "resend-https";
   if (SMTP_USER() && SMTP_PASS()) return "gmail-smtp";
-  if (RESEND_API_KEY()) return "resend";
   return "none";
 }
 
@@ -33,20 +38,115 @@ function getSmtpTransporter() {
   const key = `${host}:${port}:${user}:${pass.slice(0, 4)}`;
   if (cachedTransporter && cachedTransporterKey === key) return cachedTransporter;
 
-  // Lazy-require so unit tests run cleanly even before SMTP is configured
   const nodemailer = require("nodemailer");
   cachedTransporter = nodemailer.createTransport({
     host,
     port,
     secure: port === 465,
-    auth: { user, pass }
+    auth: { user, pass },
+    connectionTimeout: 6000,
+    greetingTimeout: 6000,
+    socketTimeout: 8000
   });
   cachedTransporterKey = key;
   return cachedTransporter;
 }
 
 async function sendEmail({ to, subject, html, text }) {
-  // 1. Free Gmail SMTP App Password (works for any recipient email, ~500/day free!)
+  // 1. Brevo HTTPS API (port 443 — FREE 300/day to ANY email, works on Render Free Tier!)
+  const brevoKey = BREVO_API_KEY();
+  if (brevoKey) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": brevoKey,
+          "Content-Type": "application/json",
+          accept: "application/json"
+        },
+        body: JSON.stringify({
+          sender: { name: SENDER_NAME(), email: SENDER_EMAIL() },
+          to: [{ email: to }],
+          subject,
+          htmlContent: html,
+          textContent: text
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        return {
+          sent: false,
+          provider: "brevo-https",
+          status: `Brevo delivery failed (${res.status}): ${errText.slice(0, 140)}`
+        };
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        sent: true,
+        provider: "brevo-https",
+        messageId: data.messageId || null,
+        status: `Delivered via Brevo HTTPS (${data.messageId || "ok"}).`
+      };
+    } catch (err) {
+      return {
+        sent: false,
+        provider: "brevo-https",
+        status: `Brevo error: ${err.message}`
+      };
+    }
+  }
+
+  // 2. Resend HTTPS API (port 443 — works on Render Free Tier)
+  const resendKey = RESEND_API_KEY();
+  if (resendKey) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          from: EMAIL_FROM(),
+          to: [to],
+          subject,
+          html,
+          text
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        return {
+          sent: false,
+          provider: "resend-https",
+          status: `Email delivery failed (${res.status}): ${errText.slice(0, 120)}`
+        };
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        sent: true,
+        provider: "resend-https",
+        messageId: data.id || null,
+        status: `Delivered via Resend (${data.id || "ok"}).`
+      };
+    } catch (err) {
+      return {
+        sent: false,
+        provider: "resend-https",
+        status: `Email error: ${err.message}`
+      };
+    }
+  }
+
+  // 3. Free Gmail SMTP App Password (fast fail if cloud host blocks outbound SMTP ports 465/587)
   if (SMTP_USER() && SMTP_PASS()) {
     try {
       const transporter = getSmtpTransporter();
@@ -64,52 +164,13 @@ async function sendEmail({ to, subject, html, text }) {
         status: `Delivered via Gmail SMTP (${info.messageId || "ok"}).`
       };
     } catch (err) {
+      const isBlocked = /timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH/i.test(String(err.message || ""));
       return {
         sent: false,
         provider: "gmail-smtp",
-        status: `SMTP delivery failed: ${err.message}`
-      };
-    }
-  }
-
-  // 2. Resend HTTP API fallback (3,000/mo free)
-  const key = RESEND_API_KEY();
-  if (key) {
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          from: EMAIL_FROM(),
-          to: [to],
-          subject,
-          html,
-          text
-        })
-      });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => "");
-        return {
-          sent: false,
-          provider: "resend",
-          status: `Email delivery failed (${res.status}): ${errText.slice(0, 120)}`
-        };
-      }
-      const data = await res.json().catch(() => ({}));
-      return {
-        sent: true,
-        provider: "resend",
-        messageId: data.id || null,
-        status: `Delivered via Resend (${data.id || "ok"}).`
-      };
-    } catch (err) {
-      return {
-        sent: false,
-        provider: "resend",
-        status: `Email error: ${err.message}`
+        status: isBlocked
+          ? "This server blocks outbound SMTP ports (465/587). Use Google Sign-In, or add free BREVO_API_KEY (HTTPS) to enable Email OTP on cloud hosting."
+          : `SMTP delivery failed: ${err.message}`
       };
     }
   }
@@ -117,7 +178,7 @@ async function sendEmail({ to, subject, html, text }) {
   return {
     sent: false,
     provider: "none",
-    status: `Queued for ${to} (configure SMTP_USER + SMTP_PASS or RESEND_API_KEY for live delivery).`
+    status: `Queued for ${to} (configure BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials).`
   };
 }
 
