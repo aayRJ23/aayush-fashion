@@ -80,11 +80,17 @@ export default function OrdersView({ user, onOpenAuth, onBackHome }) {
             <div style={{ marginTop: "1.2rem", paddingTop: "1.1rem", borderTop: "1px solid var(--border)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.6rem" }}>
                 <strong>Order #{tracked.orderCode}</strong>
-                <span className={`status-chip ${tracked.status}`}>{tracked.status}</span>
+                <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                  {tracked.paymentStatus && (
+                    <span className={`pay-status-chip ${tracked.paymentStatus}`}>{tracked.paymentStatus}</span>
+                  )}
+                  <span className={`status-chip ${tracked.status}`}>{tracked.status}</span>
+                </div>
               </div>
               <p style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "0.3rem" }}>
                 {tracked.itemCount} item(s) &middot; {formatINR(tracked.total)} &middot;{" "}
                 {tracked.shippingCity}
+                {tracked.razorpayPaymentId ? ` · Txn: ${tracked.razorpayPaymentId}` : ""}
               </p>
               <div className="timeline">
                 {STEPS.map((st, idx) => {
@@ -135,11 +141,16 @@ export default function OrdersView({ user, onOpenAuth, onBackHome }) {
                     <strong style={{ fontSize: "1.02rem" }}>Order #{ord.orderCode}</strong>
                     <div style={{ fontSize: "0.76rem", color: "var(--text-subtle)" }}>
                       {ord.createdAt} &middot; {ord.shippingCity} &middot;{" "}
-                      {ord.paymentMethod.toUpperCase()} (Demo)
+                      {ord.paymentMethod.toUpperCase()}
+                      {ord.paymentChannel && ord.paymentChannel !== ord.paymentMethod ? ` (${ord.paymentChannel.toUpperCase()})` : ""}
+                      {ord.razorpayPaymentId ? ` · ${ord.razorpayPaymentId}` : ""}
                     </div>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.85rem" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
                     <strong>{formatINR(ord.total)}</strong>
+                    {ord.paymentStatus && (
+                      <span className={`pay-status-chip ${ord.paymentStatus}`}>{ord.paymentStatus}</span>
+                    )}
                     <span className={`status-chip ${ord.status}`}>{ord.status}</span>
                   </div>
                 </div>

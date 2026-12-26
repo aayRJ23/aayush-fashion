@@ -59,7 +59,22 @@ const orderSchema = new mongoose.Schema(
     customerPhone: { type: String, required: true },
     shippingCity: { type: String, required: true },
     shippingAddress: { type: String, required: true },
-    paymentMethod: { type: String, enum: ["card", "upi", "cod"], default: "card" },
+    paymentMethod: { type: String, enum: ["razorpay", "card", "upi", "cod"], default: "razorpay" },
+    paymentStatus: {
+      type: String,
+      enum: ["Pending", "Paid", "Failed", "COD"],
+      default: "Pending"
+    },
+    paymentGateway: {
+      type: String,
+      enum: ["razorpay-test", "sandbox-test", "cod", "demo"],
+      default: "demo"
+    },
+    paymentChannel: { type: String, default: null },
+    razorpayOrderId: { type: String, default: null, index: true },
+    razorpayPaymentId: { type: String, default: null },
+    razorpaySignature: { type: String, default: null },
+    paidAt: { type: Date, default: null },
     promoCode: { type: String, default: null },
     subtotal: { type: Number, required: true },
     discount: { type: Number, default: 0 },

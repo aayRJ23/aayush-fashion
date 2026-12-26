@@ -340,8 +340,8 @@ export default function App() {
                 <div className="promise-item">
                   <ShieldCheck size={23} />
                   <div>
-                    <strong>Demo Checkout</strong>
-                    <span>Zero real charges incurred</span>
+                    <strong>Razorpay Test Mode</strong>
+                    <span>QR / UPI / Card + COD ready</span>
                   </div>
                 </div>
               </div>
@@ -782,10 +782,12 @@ export default function App() {
         onClose={() => setCheckoutOpen(false)}
         cart={cart}
         promoCode={promoCode}
+        promoRateOverride={promoRate || undefined}
         user={user}
         onOrderCreated={() => {
           setCart([]);
           setPromoCode("");
+          setPromoRate(0);
           loadStorefront();
         }}
         onViewOrders={() => setView("orders")}

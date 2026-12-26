@@ -643,7 +643,10 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                     <tr key={o.id}>
                       <td>
                         <strong>#{o.orderCode}</strong>
-                        <div className="td-sub">{o.paymentMethod.toUpperCase()}</div>
+                        <div className="td-sub">
+                          {o.paymentMethod.toUpperCase()}
+                          {o.paymentStatus ? ` · ${o.paymentStatus}` : ""}
+                        </div>
                       </td>
                       <td>
                         {o.customerName}
@@ -970,7 +973,17 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                   <div><strong>Customer:</strong> {selectedOrder.customerName} ({selectedOrder.customerEmail})</div>
                   <div><strong>Phone:</strong> {selectedOrder.customerPhone}</div>
                   <div><strong>Address:</strong> {selectedOrder.shippingAddress}, {selectedOrder.shippingCity}</div>
-                  <div><strong>Payment:</strong> {selectedOrder.paymentMethod.toUpperCase()} (Demo)</div>
+                  <div>
+                    <strong>Payment:</strong> {selectedOrder.paymentMethod.toUpperCase()}
+                    {selectedOrder.paymentChannel ? ` (${selectedOrder.paymentChannel.toUpperCase()})` : ""}
+                    {selectedOrder.paymentStatus ? ` · ${selectedOrder.paymentStatus}` : ""}
+                  </div>
+                  {selectedOrder.razorpayOrderId && (
+                    <div><strong>Razorpay Order:</strong> <code>{selectedOrder.razorpayOrderId}</code></div>
+                  )}
+                  {selectedOrder.razorpayPaymentId && (
+                    <div><strong>Payment ID:</strong> <code>{selectedOrder.razorpayPaymentId}</code></div>
+                  )}
                 </div>
                 <div className="order-items-mini" style={{ margin: "1rem 0" }}>
                   {selectedOrder.items.map((it, i) => (

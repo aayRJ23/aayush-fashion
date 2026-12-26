@@ -1,7 +1,26 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Heart, Check, Star, Minus, Plus } from "lucide-react";
+import { X, Heart, Check, Star, Minus, Plus, ShieldCheck, QrCode, Banknote } from "lucide-react";
 import { apiRequest, formatINR, setToken } from "../api";
+import RazorpayTestModal from "./RazorpayTestModal";
+
+function loadRazorpayScript() {
+  return new Promise((resolve) => {
+    if (window.Razorpay) return resolve(true);
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve(true));
+      existing.addEventListener("error", () => resolve(false));
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 const PROMO_RATES = { AAYUSH20: 0.2, WELCOME10: 0.1 };
 const FREE_SHIPPING = 2999;
@@ -170,9 +189,9 @@ export function CartDrawer({
                   </div>
                 </div>
                 <button className="btn btn-primary btn-block" onClick={onCheckout}>
-                  Proceed to Demo Checkout
+                  Proceed to Checkout
                 </button>
-                <p className="drawer-note">Saves real order in MongoDB Atlas &bull; Demo payment only</p>
+                <p className="drawer-note">Razorpay Test Mode (QR / UPI / Card) &bull; Cash on Delivery</p>
               </div>
             )}
           </motion.aside>
@@ -508,6 +527,7 @@ export function CheckoutModal({
   onClose,
   cart,
   promoCode,
+  promoRateOverride,
   user,
   onOrderCreated,
   onViewOrders
@@ -517,7 +537,9 @@ export function CheckoutModal({
   const [phone, setPhone] = useState("+91 98765 43210");
   const [city, setCity] = useState("Mumbai, 400050");
   const [address, setAddress] = useState("42 Linking Road, Bandra West");
-  const [method, setMethod] = useState("card");
+  const [method, setMethod] = useState("razorpay");
+  const [payConfig, setPayConfig] = useState({ mode: "sandbox-test", configured: false });
+  const [sandboxSession, setSandboxSession] = useState(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState(null);
@@ -526,181 +548,342 @@ export function CheckoutModal({
     if (open) {
       setConfirmed(null);
       setError("");
+      setSandboxSession(null);
       if (user) {
         setName(user.name);
         setEmail(user.email);
       }
+      apiRequest("/api/payments/config")
+        .then((cfg) => setPayConfig(cfg))
+        .catch(() => setPayConfig({ mode: "sandbox-test", configured: false }));
     }
   }, [open, user]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
-  const discount = Math.round(subtotal * (PROMO_RATES[promoCode] || 0));
+  const rate = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
+  const discount = Math.round(subtotal * rate);
   const after = Math.max(0, subtotal - discount);
   const shipping = after >= FREE_SHIPPING ? 0 : 149;
   const total = after + shipping;
+
+  const placeCodOrder = async () => {
+    const data = await apiRequest("/api/orders", {
+      method: "POST",
+      body: {
+        items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
+        customer: { name, email, phone, city, address },
+        paymentMethod: "cod",
+        promoCode
+      }
+    });
+    setConfirmed(data.order);
+    onOrderCreated(data.order);
+  };
+
+  const launchRealRazorpay = async (session) => {
+    const loaded = await loadRazorpayScript();
+    if (!loaded) {
+      throw new Error("Could not load Razorpay Checkout script. Check your internet connection.");
+    }
+    const rzp = new window.Razorpay({
+      key: session.keyId,
+      amount: session.amount,
+      currency: session.currency,
+      name: "Aayush Fashion",
+      description: `Order #${session.order.orderCode} (Test Mode)`,
+      order_id: session.razorpayOrderId,
+      prefill: { name, email, contact: phone },
+      notes: { orderCode: session.order.orderCode },
+      theme: { color: "#a67c46" },
+      handler: async (response) => {
+        try {
+          setSubmitting(true);
+          const verifyRes = await apiRequest("/api/payments/razorpay/verify", {
+            method: "POST",
+            body: {
+              orderCode: session.order.orderCode,
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+              paymentChannel: "upi"
+            }
+          });
+          setConfirmed(verifyRes.order);
+          onOrderCreated(verifyRes.order);
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setSubmitting(false);
+        }
+      },
+      modal: {
+        ondismiss: async () => {
+          setSubmitting(false);
+          try {
+            await apiRequest("/api/payments/razorpay/failed", {
+              method: "POST",
+              body: {
+                orderCode: session.order.orderCode,
+                razorpayOrderId: session.razorpayOrderId,
+                reason: "Payment popup dismissed"
+              }
+            });
+          } catch {}
+          setError("Payment was cancelled. You can retry anytime or switch to Cash on Delivery.");
+        }
+      }
+    });
+    rzp.on("payment.failed", async (resp) => {
+      setSubmitting(false);
+      try {
+        await apiRequest("/api/payments/razorpay/failed", {
+          method: "POST",
+          body: {
+            orderCode: session.order.orderCode,
+            razorpayOrderId: session.razorpayOrderId,
+            reason: resp?.error?.description || "Payment failed"
+          }
+        });
+      } catch {}
+      setError(resp?.error?.description || "Test payment failed. Please retry.");
+    });
+    rzp.open();
+  };
 
   const submit = async (e) => {
     e.preventDefault();
     setError("");
     setSubmitting(true);
     try {
-      const data = await apiRequest("/api/orders", {
+      if (method === "cod") {
+        await placeCodOrder();
+        setSubmitting(false);
+        return;
+      }
+
+      const session = await apiRequest("/api/payments/razorpay/create-order", {
         method: "POST",
         body: {
           items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
           customer: { name, email, phone, city, address },
-          paymentMethod: method,
           promoCode
         }
       });
-      setConfirmed(data.order);
-      onOrderCreated(data.order);
+
+      if (session.mode === "razorpay-test") {
+        await launchRealRazorpay(session);
+      } else {
+        setSubmitting(false);
+        setSandboxSession(session);
+      }
     } catch (err) {
       setError(err.message);
-    } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            className="backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-          />
-          <div className="modal-center-wrap">
+    <>
+      <AnimatePresence>
+        {open && (
+          <>
             <motion.div
-              className="modal modal-md"
-              initial={{ opacity: 0, scale: 0.93, y: 18 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: 12 }}
-            >
-              <button className="icon-btn modal-close" onClick={onClose}>
-                <X size={18} />
-              </button>
+              className="backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={onClose}
+            />
+            <div className="modal-center-wrap">
+              <motion.div
+                className="modal modal-md"
+                initial={{ opacity: 0, scale: 0.93, y: 18 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              >
+                <button className="icon-btn modal-close" onClick={onClose}>
+                  <X size={18} />
+                </button>
 
-              {confirmed ? (
-                <div className="checkout-success">
-                  <motion.div
-                    initial={{ scale: 0 }}
-                    animate={{ scale: 1 }}
-                    transition={{ type: "spring", stiffness: 260, damping: 16 }}
-                    className="success-icon"
-                  >
-                    <Check size={32} />
-                  </motion.div>
-                  <p className="eyebrow">Saved to MongoDB Atlas Database</p>
-                  <h2 className="modal-title">Demo Order Confirmed!</h2>
-                  <p style={{ marginBottom: "0.6rem" }}>
-                    Order ID: <strong>#{confirmed.orderCode}</strong> &middot; Total:{" "}
-                    <strong>{formatINR(confirmed.total)}</strong>
-                  </p>
-                  <p style={{ color: "var(--text-muted)", fontSize: "0.88rem", maxWidth: 400, margin: "0 auto 1.6rem" }}>
-                    Your simulated order is stored in the backend database and visible in Order
-                    Tracking &amp; Admin Studio. Zero real money charged.
-                  </p>
-                  <div style={{ display: "flex", gap: "0.7rem", justifyContent: "center", flexWrap: "wrap" }}>
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => {
-                        onClose();
-                        onViewOrders();
-                      }}
+                {confirmed ? (
+                  <div className="checkout-success">
+                    <motion.div
+                      initial={{ scale: 0 }}
+                      animate={{ scale: 1 }}
+                      transition={{ type: "spring", stiffness: 260, damping: 16 }}
+                      className="success-icon"
                     >
-                      Track My Order
-                    </button>
-                    <button className="btn btn-outline" onClick={onClose}>
-                      Continue Shopping
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="modal-pad">
-                  <div className="demo-banner">
-                    DEMO PAYMENT ONLY &mdash; Order saves to MongoDB Atlas DB, zero real money charged.
-                  </div>
-                  <h2 className="modal-title">Complete Demo Order</h2>
-                  <form onSubmit={submit}>
-                    <div className="form-grid">
-                      <div className="form-field">
-                        <label>Full Name</label>
-                        <input value={name} onChange={(e) => setName(e.target.value)} required />
-                      </div>
-                      <div className="form-field">
-                        <label>Email</label>
-                        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-                      </div>
-                      <div className="form-field">
-                        <label>Phone</label>
-                        <input value={phone} onChange={(e) => setPhone(e.target.value)} required />
-                      </div>
-                      <div className="form-field">
-                        <label>City &amp; PIN</label>
-                        <input value={city} onChange={(e) => setCity(e.target.value)} required />
-                      </div>
-                      <div className="form-field full">
-                        <label>Shipping Address</label>
-                        <input value={address} onChange={(e) => setAddress(e.target.value)} required />
-                      </div>
-                    </div>
-
-                    <p className="field-label" style={{ marginTop: "1.1rem" }}>
-                      Demo Payment Method
+                      <Check size={32} />
+                    </motion.div>
+                    <p className="eyebrow">
+                      {confirmed.paymentStatus === "Paid"
+                        ? "Razorpay Test Payment Verified"
+                        : "Cash on Delivery Order Placed"}
                     </p>
-                    <div className="pay-tabs">
-                      {[
-                        ["card", "Card (Demo)"],
-                        ["upi", "UPI (Demo)"],
-                        ["cod", "Cash on Delivery"]
-                      ].map(([m, label]) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className={`pay-tab ${method === m ? "active" : ""}`}
-                          onClick={() => setMethod(m)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="checkout-summary">
-                      <div className="total-row">
-                        <span>Subtotal</span>
-                        <span>{formatINR(subtotal)}</span>
+                    <h2 className="modal-title">Order Confirmed!</h2>
+                    <p style={{ marginBottom: "0.6rem" }}>
+                      Order ID: <strong>#{confirmed.orderCode}</strong> &middot; Total:{" "}
+                      <strong>{formatINR(confirmed.total)}</strong>
+                    </p>
+                    <div className="checkout-receipt-meta">
+                      <div>
+                        <span>Payment Status</span>
+                        <span className={`pay-status-chip ${confirmed.paymentStatus}`}>
+                          {confirmed.paymentStatus}
+                        </span>
                       </div>
-                      {discount > 0 && (
-                        <div className="total-row discount-row">
-                          <span>Promo ({promoCode})</span>
-                          <span>-{formatINR(discount)}</span>
+                      {confirmed.paymentChannel && (
+                        <div>
+                          <span>Channel</span>
+                          <strong>{confirmed.paymentChannel.toUpperCase()}</strong>
                         </div>
                       )}
-                      <div className="total-row">
-                        <span>Shipping</span>
-                        <span>{shipping === 0 ? "Free" : formatINR(shipping)}</span>
-                      </div>
-                      <div className="total-row grand-total">
-                        <span>Demo Total</span>
-                        <span>{formatINR(total)}</span>
-                      </div>
+                      {confirmed.razorpayOrderId && (
+                        <div>
+                          <span>Razorpay Order</span>
+                          <code>{confirmed.razorpayOrderId}</code>
+                        </div>
+                      )}
+                      {confirmed.razorpayPaymentId && (
+                        <div>
+                          <span>Payment ID</span>
+                          <code>{confirmed.razorpayPaymentId}</code>
+                        </div>
+                      )}
                     </div>
+                    <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", maxWidth: 420, margin: "0 auto 1.4rem" }}>
+                      Saved in MongoDB Atlas and visible in Order Tracking &amp; Admin Studio. Zero real money charged.
+                    </p>
+                    <div style={{ display: "flex", gap: "0.7rem", justifyContent: "center", flexWrap: "wrap" }}>
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => {
+                          onClose();
+                          onViewOrders();
+                        }}
+                      >
+                        Track My Order
+                      </button>
+                      <button className="btn btn-outline" onClick={onClose}>
+                        Continue Shopping
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="modal-pad">
+                    <div className="demo-banner">
+                      <ShieldCheck size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+                      {payConfig.configured
+                        ? "RAZORPAY TEST MODE ACTIVE — Live rzp_test_ keys connected, zero real money charged."
+                        : "RAZORPAY TEST SANDBOX — QR Code, UPI, Card & Netbanking ready (no KYC / no real money)."}
+                    </div>
+                    <h2 className="modal-title">Checkout</h2>
+                    <form onSubmit={submit}>
+                      <div className="form-grid">
+                        <div className="form-field">
+                          <label>Full Name</label>
+                          <input value={name} onChange={(e) => setName(e.target.value)} required />
+                        </div>
+                        <div className="form-field">
+                          <label>Email</label>
+                          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                        </div>
+                        <div className="form-field">
+                          <label>Phone</label>
+                          <input value={phone} onChange={(e) => setPhone(e.target.value)} required />
+                        </div>
+                        <div className="form-field">
+                          <label>City &amp; PIN</label>
+                          <input value={city} onChange={(e) => setCity(e.target.value)} required />
+                        </div>
+                        <div className="form-field full">
+                          <label>Shipping Address</label>
+                          <input value={address} onChange={(e) => setAddress(e.target.value)} required />
+                        </div>
+                      </div>
 
-                    {error && <p className="form-error">{error}</p>}
-                    <button className="btn btn-primary btn-block" type="submit" disabled={submitting}>
-                      {submitting ? "Processing in MongoDB Atlas..." : "Place Demo Order"}
-                    </button>
-                  </form>
-                </div>
-              )}
-            </motion.div>
-          </div>
-        </>
-      )}
-    </AnimatePresence>
+                      <p className="field-label" style={{ marginTop: "1.1rem" }}>
+                        Select Payment Method
+                      </p>
+                      <div className="pay-method-cards">
+                        <button
+                          type="button"
+                          className={`pay-method-card ${method === "razorpay" ? "active" : ""}`}
+                          onClick={() => setMethod("razorpay")}
+                        >
+                          <QrCode size={20} />
+                          <div>
+                            <strong>Razorpay Online (Test Mode)</strong>
+                            <span>Scan QR, UPI, Card, Netbanking &amp; Wallet</span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          className={`pay-method-card ${method === "cod" ? "active" : ""}`}
+                          onClick={() => setMethod("cod")}
+                        >
+                          <Banknote size={20} />
+                          <div>
+                            <strong>Cash on Delivery (COD)</strong>
+                            <span>Pay when your order arrives at your door</span>
+                          </div>
+                        </button>
+                      </div>
+
+                      <div className="checkout-summary">
+                        <div className="total-row">
+                          <span>Subtotal</span>
+                          <span>{formatINR(subtotal)}</span>
+                        </div>
+                        {discount > 0 && (
+                          <div className="total-row discount-row">
+                            <span>Promo ({promoCode})</span>
+                            <span>-{formatINR(discount)}</span>
+                          </div>
+                        )}
+                        <div className="total-row">
+                          <span>Shipping</span>
+                          <span>{shipping === 0 ? "Free" : formatINR(shipping)}</span>
+                        </div>
+                        <div className="total-row grand-total">
+                          <span>Total Payable</span>
+                          <span>{formatINR(total)}</span>
+                        </div>
+                      </div>
+
+                      {error && <p className="form-error">{error}</p>}
+                      <button className="btn btn-primary btn-block" type="submit" disabled={submitting}>
+                        {submitting
+                          ? "Connecting to Payment Gateway..."
+                          : method === "razorpay"
+                          ? `Pay ${formatINR(total)} with Razorpay (Test)`
+                          : `Place COD Order — ${formatINR(total)}`}
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </motion.div>
+            </div>
+          </>
+        )}
+      </AnimatePresence>
+
+      <RazorpayTestModal
+        session={sandboxSession}
+        onClose={() => setSandboxSession(null)}
+        onVerified={(verifiedOrder) => {
+          setSandboxSession(null);
+          setConfirmed(verifiedOrder);
+          onOrderCreated(verifiedOrder);
+        }}
+        onFailed={() => {
+          // Keep modal open to show failed state and retry/COD buttons
+        }}
+        onSwitchCod={() => {
+          setSandboxSession(null);
+          setMethod("cod");
+        }}
+      />
+    </>
   );
 }

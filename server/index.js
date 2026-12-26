@@ -29,6 +29,104 @@ const PROMO_CODES = {
 const FREE_SHIPPING_THRESHOLD = 2999;
 const SHIPPING_FEE = 149;
 const ORDER_STATUSES = ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"];
+const SANDBOX_SECRET = crypto
+  .createHash("sha256")
+  .update(process.env.JWT_SECRET || "aayush-fashion-sandbox-test-key")
+  .digest("hex");
+
+function getRazorpayConfig() {
+  const keyId = String(process.env.RAZORPAY_KEY_ID || "").trim();
+  const keySecret = String(process.env.RAZORPAY_KEY_SECRET || "").trim();
+  const configured = Boolean(keyId && keySecret && keyId.startsWith("rzp_"));
+  return {
+    configured,
+    keyId: configured ? keyId : "rzp_test_sandbox",
+    keySecret: configured ? keySecret : SANDBOX_SECRET,
+    mode: configured ? (keyId.startsWith("rzp_test_") ? "razorpay-test" : "razorpay-live") : "sandbox-test",
+    isTestMode: !configured || keyId.startsWith("rzp_test_")
+  };
+}
+
+function computeRazorpaySignature(razorpayOrderId, razorpayPaymentId, secret) {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest("hex");
+}
+
+function safeEqualHex(a, b) {
+  if (!a || !b || typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function prepareOrderInput(body) {
+  const { items, customer, promoCode } = body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return { error: "Your bag is empty.", status: 400 };
+  }
+  const name = String(customer?.name || "").trim();
+  const email = String(customer?.email || "").trim().toLowerCase();
+  const phone = String(customer?.phone || "").trim();
+  const city = String(customer?.city || "").trim();
+  const address = String(customer?.address || "").trim();
+
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !phone || !city || !address) {
+    return { error: "Please complete all shipping fields validly.", status: 400 };
+  }
+
+  let subtotal = 0;
+  const resolvedItems = [];
+  for (const raw of items) {
+    const prod = await Product.findOne({ code: String(raw.id || "") });
+    if (!prod) return { error: "One of the items is no longer available.", status: 400 };
+    const qty = Math.min(20, Math.max(1, Math.floor(Number(raw.qty) || 1)));
+    subtotal += prod.price * qty;
+    resolvedItems.push({
+      prod,
+      size: String(raw.size || "One Size").slice(0, 24),
+      qty
+    });
+  }
+
+  const normalizedPromo = String(promoCode || "").trim().toUpperCase();
+  let promoRate = PROMO_CODES[normalizedPromo] || 0;
+  if (normalizedPromo) {
+    const dbPromo = await PromoCode.findOne({ code: normalizedPromo, active: true }).lean();
+    if (dbPromo) promoRate = dbPromo.discountPercent / 100;
+  }
+  const discount = Math.round(subtotal * promoRate);
+  const afterDiscount = Math.max(0, subtotal - discount);
+  const shippingFee = afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
+  const total = afterDiscount + shippingFee;
+
+  return {
+    name,
+    email,
+    phone,
+    city,
+    address,
+    resolvedItems,
+    promoCode: promoRate > 0 ? normalizedPromo : null,
+    subtotal,
+    discount,
+    shippingFee,
+    total,
+    orderCode: "AF-" + crypto.randomInt(100000, 999999)
+  };
+}
+
+async function decrementOrderStock(orderItems) {
+  for (const item of orderItems || []) {
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    await Product.updateOne(
+      { code: item.productId, stock: { $gte: qty } },
+      { $inc: { stock: -qty } }
+    );
+  }
+}
 
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
@@ -224,66 +322,84 @@ app.post("/api/newsletter", async (req, res) => {
 });
 
 // =============================================================
-// ORDERS (SERVER-SIDE TOTALS — DEMO CHECKOUT)
+// PAYMENTS — RAZORPAY TEST MODE + ZERO-KYC SANDBOX FALLBACK
 // =============================================================
-app.post("/api/orders", async (req, res) => {
-  const { items, customer, paymentMethod, promoCode } = req.body || {};
-  if (!Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: "Your bag is empty." });
-  }
-  const name = String(customer?.name || "").trim();
-  const email = String(customer?.email || "").trim().toLowerCase();
-  const phone = String(customer?.phone || "").trim();
-  const city = String(customer?.city || "").trim();
-  const address = String(customer?.address || "").trim();
+app.get("/api/payments/config", (_req, res) => {
+  const cfg = getRazorpayConfig();
+  res.json({
+    provider: "razorpay",
+    configured: cfg.configured,
+    mode: cfg.mode,
+    isTestMode: cfg.isTestMode,
+    keyId: cfg.configured ? cfg.keyId : null,
+    currency: "INR"
+  });
+});
 
-  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !phone || !city || !address) {
-    return res.status(400).json({ error: "Please complete all shipping fields validly." });
-  }
+app.post("/api/payments/razorpay/create-order", async (req, res) => {
+  const prep = await prepareOrderInput(req.body);
+  if (prep.error) return res.status(prep.status).json({ error: prep.error });
 
-  let subtotal = 0;
-  const resolvedItems = [];
-  for (const raw of items) {
-    const prod = await Product.findOne({ code: String(raw.id || "") });
-    if (!prod) return res.status(400).json({ error: "One of the items is no longer available." });
-    const qty = Math.min(20, Math.max(1, Math.floor(Number(raw.qty) || 1)));
-    subtotal += prod.price * qty;
-    resolvedItems.push({
-      prod,
-      size: String(raw.size || "One Size").slice(0, 24),
-      qty
-    });
-  }
+  const cfg = getRazorpayConfig();
+  const amountPaise = Math.round(prep.total * 100);
+  let razorpayOrderId = "";
+  let gateway = "sandbox-test";
 
-  const normalizedPromo = String(promoCode || "").trim().toUpperCase();
-  let promoRate = PROMO_CODES[normalizedPromo] || 0;
-  if (normalizedPromo) {
-    const dbPromo = await PromoCode.findOne({ code: normalizedPromo, active: true }).lean();
-    if (dbPromo) promoRate = dbPromo.discountPercent / 100;
+  if (cfg.configured) {
+    try {
+      const authHeader = "Basic " + Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64");
+      const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
+        method: "POST",
+        headers: {
+          Authorization: authHeader,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: "INR",
+          receipt: prep.orderCode,
+          notes: {
+            orderCode: prep.orderCode,
+            customerEmail: prep.email,
+            store: "Aayush Fashion"
+          }
+        })
+      });
+      const rzpData = await rzpRes.json();
+      if (!rzpRes.ok || !rzpData?.id) {
+        return res.status(502).json({
+          error: rzpData?.error?.description || "Could not create Razorpay order. Check your Test Mode API keys."
+        });
+      }
+      razorpayOrderId = rzpData.id;
+      gateway = "razorpay-test";
+    } catch (err) {
+      return res.status(502).json({ error: `Razorpay API error: ${err.message}` });
+    }
+  } else {
+    razorpayOrderId = "order_test_" + crypto.randomBytes(8).toString("hex");
+    gateway = "sandbox-test";
   }
-  const discount = Math.round(subtotal * promoRate);
-  const afterDiscount = Math.max(0, subtotal - discount);
-  const shippingFee = afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
-  const total = afterDiscount + shippingFee;
-  const orderCode = "AF-" + crypto.randomInt(100000, 999999);
-  const safeMethod = ["card", "upi", "cod"].includes(paymentMethod) ? paymentMethod : "card";
 
   const order = await Order.create({
-    orderCode,
+    orderCode: prep.orderCode,
     userId: req.user ? req.user.id : null,
-    customerName: name,
-    customerEmail: email,
-    customerPhone: phone,
-    shippingCity: city,
-    shippingAddress: address,
-    paymentMethod: safeMethod,
-    promoCode: promoRate > 0 ? normalizedPromo : null,
-    subtotal,
-    discount,
-    shippingFee,
-    total,
+    customerName: prep.name,
+    customerEmail: prep.email,
+    customerPhone: prep.phone,
+    shippingCity: prep.city,
+    shippingAddress: prep.address,
+    paymentMethod: "razorpay",
+    paymentStatus: "Pending",
+    paymentGateway: gateway,
+    razorpayOrderId,
+    promoCode: prep.promoCode,
+    subtotal: prep.subtotal,
+    discount: prep.discount,
+    shippingFee: prep.shippingFee,
+    total: prep.total,
     status: "Placed",
-    items: resolvedItems.map((r) => ({
+    items: prep.resolvedItems.map((r) => ({
       productId: r.prod.code,
       name: r.prod.name,
       image: r.prod.image,
@@ -293,14 +409,174 @@ app.post("/api/orders", async (req, res) => {
     }))
   });
 
-  // Decrement stock in Atlas
-  for (const r of resolvedItems) {
-    await Product.updateOne(
-      { _id: r.prod._id },
-      { $set: { stock: Math.max(0, (r.prod.stock || 0) - r.qty) } }
-    );
+  // Safe non-payable payload so scanning the test QR never triggers a real UPI debit
+  const qrPayload = `AAYUSH-FASHION-TEST-RECEIPT|ORDER:${order.orderCode}|RZP:${razorpayOrderId}|AMT:INR ${order.total}|MODE:TEST-NO-REAL-PAYMENT`;
+
+  res.status(201).json({
+    mode: gateway,
+    isTestMode: cfg.isTestMode,
+    keyId: cfg.keyId,
+    razorpayOrderId,
+    amount: amountPaise,
+    currency: "INR",
+    qrPayload,
+    order: serializeOrder(order)
+  });
+});
+
+app.post("/api/payments/razorpay/verify", async (req, res) => {
+  const {
+    orderCode,
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+    paymentChannel,
+    simulateStatus
+  } = req.body || {};
+
+  if (!orderCode || !razorpayOrderId) {
+    return res.status(400).json({ error: "Missing order verification details." });
   }
 
+  const order = await Order.findOne({ orderCode: String(orderCode).trim().toUpperCase() });
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  if (order.razorpayOrderId !== razorpayOrderId) {
+    return res.status(400).json({ error: "Payment order ID mismatch." });
+  }
+
+  // Idempotent return if already verified
+  if (order.paymentStatus === "Paid") {
+    return res.json({ ok: true, alreadyVerified: true, order: serializeOrder(order) });
+  }
+
+  const cfg = getRazorpayConfig();
+  const safeChannel = ["qr", "upi", "card", "netbanking", "wallet"].includes(paymentChannel)
+    ? paymentChannel
+    : "upi";
+
+  let finalPaymentId = String(razorpayPaymentId || "").trim();
+  let finalSignature = String(razorpaySignature || "").trim();
+
+  if (order.paymentGateway === "sandbox-test") {
+    if (simulateStatus === "failed") {
+      const failedOrder = await Order.findByIdAndUpdate(
+        order._id,
+        {
+          $set: {
+            paymentStatus: "Failed",
+            paymentChannel: safeChannel,
+            status: "Cancelled"
+          }
+        },
+        { new: true }
+      );
+      return res.status(400).json({
+        error: "Test payment failed (simulated). No money was charged.",
+        order: serializeOrder(failedOrder)
+      });
+    }
+    finalPaymentId = finalPaymentId || "pay_test_" + crypto.randomBytes(8).toString("hex");
+    finalSignature = computeRazorpaySignature(razorpayOrderId, finalPaymentId, SANDBOX_SECRET);
+  } else {
+    if (!finalPaymentId || !finalSignature) {
+      return res.status(400).json({ error: "Incomplete Razorpay signature payload." });
+    }
+    const expected = computeRazorpaySignature(razorpayOrderId, finalPaymentId, cfg.keySecret);
+    if (!safeEqualHex(expected, finalSignature)) {
+      await Order.updateOne(
+        { _id: order._id, paymentStatus: { $ne: "Paid" } },
+        { $set: { paymentStatus: "Failed", status: "Cancelled" } }
+      );
+      return res.status(400).json({ error: "Razorpay signature verification failed." });
+    }
+  }
+
+  // Atomic transition prevents double stock decrement on duplicate callbacks
+  const updated = await Order.findOneAndUpdate(
+    { _id: order._id, paymentStatus: { $ne: "Paid" } },
+    {
+      $set: {
+        paymentStatus: "Paid",
+        paymentChannel: safeChannel,
+        razorpayPaymentId: finalPaymentId,
+        razorpaySignature: finalSignature,
+        paidAt: new Date(),
+        status: "Placed"
+      }
+    },
+    { new: true }
+  );
+
+  if (updated) {
+    await decrementOrderStock(updated.items);
+    return res.json({ ok: true, order: serializeOrder(updated) });
+  }
+
+  const latest = await Order.findById(order._id);
+  return res.json({ ok: true, alreadyVerified: true, order: serializeOrder(latest) });
+});
+
+app.post("/api/payments/razorpay/failed", async (req, res) => {
+  const { orderCode, razorpayOrderId, reason } = req.body || {};
+  if (!orderCode || !razorpayOrderId) {
+    return res.status(400).json({ error: "Missing order details." });
+  }
+  const updated = await Order.findOneAndUpdate(
+    {
+      orderCode: String(orderCode).trim().toUpperCase(),
+      razorpayOrderId: String(razorpayOrderId),
+      paymentStatus: { $ne: "Paid" }
+    },
+    { $set: { paymentStatus: "Failed", status: "Cancelled" } },
+    { new: true }
+  );
+  if (!updated) return res.status(404).json({ error: "Pending order not found." });
+  res.json({
+    ok: true,
+    reason: reason || "Payment cancelled or failed",
+    order: serializeOrder(updated)
+  });
+});
+
+// =============================================================
+// ORDERS (COD & LEGACY CHECKOUT — SERVER-SIDE TOTALS)
+// =============================================================
+app.post("/api/orders", async (req, res) => {
+  const prep = await prepareOrderInput(req.body);
+  if (prep.error) return res.status(prep.status).json({ error: prep.error });
+
+  const requestedMethod = req.body?.paymentMethod;
+  const safeMethod = ["cod", "card", "upi"].includes(requestedMethod) ? requestedMethod : "cod";
+
+  const order = await Order.create({
+    orderCode: prep.orderCode,
+    userId: req.user ? req.user.id : null,
+    customerName: prep.name,
+    customerEmail: prep.email,
+    customerPhone: prep.phone,
+    shippingCity: prep.city,
+    shippingAddress: prep.address,
+    paymentMethod: safeMethod,
+    paymentStatus: safeMethod === "cod" ? "COD" : "Paid",
+    paymentGateway: safeMethod === "cod" ? "cod" : "demo",
+    paymentChannel: safeMethod,
+    promoCode: prep.promoCode,
+    subtotal: prep.subtotal,
+    discount: prep.discount,
+    shippingFee: prep.shippingFee,
+    total: prep.total,
+    status: "Placed",
+    items: prep.resolvedItems.map((r) => ({
+      productId: r.prod.code,
+      name: r.prod.name,
+      image: r.prod.image,
+      size: r.size,
+      quantity: r.qty,
+      unitPrice: r.prod.price
+    }))
+  });
+
+  await decrementOrderStock(order.items);
   res.status(201).json({ order: serializeOrder(order) });
 });
 
@@ -321,6 +597,10 @@ app.get("/api/orders/track/:code", async (req, res) => {
     order: {
       orderCode: row.orderCode,
       status: row.status,
+      paymentMethod: row.paymentMethod,
+      paymentStatus: row.paymentStatus || (row.paymentMethod === "cod" ? "COD" : "Paid"),
+      paymentChannel: row.paymentChannel || null,
+      razorpayPaymentId: row.razorpayPaymentId || null,
       total: row.total,
       shippingCity: row.shippingCity,
       createdAt: row.createdAt ? new Date(row.createdAt).toLocaleString("en-IN") : "",
@@ -359,7 +639,7 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     allProducts
   ] = await Promise.all([
     Order.aggregate([
-      { $match: { status: { $ne: "Cancelled" } } },
+      { $match: { status: { $ne: "Cancelled" }, paymentStatus: { $nin: ["Pending", "Failed"] } } },
       { $group: { _id: null, total: { $sum: "$total" }, count: { $sum: 1 } } }
     ]),
     Order.countDocuments(),
@@ -369,7 +649,7 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     Review.countDocuments(),
     Product.find({ stock: { $lte: 26 } }).sort({ stock: 1 }).limit(6).lean(),
     Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
-    Order.find({ status: { $ne: "Cancelled" } }).sort({ createdAt: 1 }).lean(),
+    Order.find({ status: { $ne: "Cancelled" }, paymentStatus: { $nin: ["Pending", "Failed"] } }).sort({ createdAt: 1 }).lean(),
     Product.find().lean()
   ]);
 
@@ -397,7 +677,7 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
   const recentOrders = [...allOrders].reverse().slice(0, 5).map(serializeOrder);
 
   // Payment method breakdown
-  const payMix = { card: 0, upi: 0, cod: 0 };
+  const payMix = { razorpay: 0, card: 0, upi: 0, cod: 0 };
   for (const ord of allOrders) {
     if (payMix[ord.paymentMethod] !== undefined) payMix[ord.paymentMethod] += 1;
   }
