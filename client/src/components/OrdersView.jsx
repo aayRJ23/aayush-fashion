@@ -234,6 +234,7 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
                       {ord.createdAt} &middot; {ord.shippingCity} &middot;{" "}
                       {ord.paymentMethod.toUpperCase()}
                       {ord.paymentChannel && ord.paymentChannel !== ord.paymentMethod ? ` (${ord.paymentChannel.toUpperCase()})` : ""}
+                      {ord.codFee > 0 ? ` · +${formatINR(ord.codFee)} COD fee` : ""}
                       {ord.razorpayPaymentId ? ` · ${ord.razorpayPaymentId}` : ""}
                     </div>
                   </div>

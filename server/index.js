@@ -111,7 +111,7 @@ function safeEqualHex(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-async function prepareOrderInput(body) {
+async function prepareOrderInput(body, authUser = null, forcedMethod = null) {
   const { items, customer, promoCode } = body || {};
   if (!Array.isArray(items) || items.length === 0) {
     return { error: "Your bag is empty.", status: 400 };
@@ -132,6 +132,12 @@ async function prepareOrderInput(body) {
     const prod = await Product.findOne({ code: String(raw.id || "") });
     if (!prod) return { error: "One of the items is no longer available.", status: 400 };
     const qty = Math.min(20, Math.max(1, Math.floor(Number(raw.qty) || 1)));
+    if ((prod.stock ?? 0) < qty) {
+      return {
+        error: `Sorry, only ${prod.stock ?? 0} left in stock for "${prod.name}".`,
+        status: 409
+      };
+    }
     subtotal += prod.price * qty;
     resolvedItems.push({
       prod,
@@ -146,11 +152,21 @@ async function prepareOrderInput(body) {
     const dbPromo = await PromoCode.findOne({ code: normalizedPromo, active: true }).lean();
     if (dbPromo) promoRate = dbPromo.discountPercent / 100;
   }
+
+  // Strictly clamp redeemed reward points to user's actual MongoDB balance (prevents spoofing!)
+  let allowedPoints = 0;
+  const requestedPoints = Math.max(0, Math.floor(Number(body?.redeemPoints) || 0));
+  if (requestedPoints > 0 && authUser?.id && mongoose.Types.ObjectId.isValid(authUser.id)) {
+    const userDoc = await User.findById(authUser.id).select("rewardsPoints").lean();
+    allowedPoints = Math.min(userDoc?.rewardsPoints || 0, requestedPoints);
+  }
+
+  const effectiveMethod = forcedMethod || (body?.paymentMethod === "cod" ? "cod" : "razorpay");
   const totals = computeOrderTotals(
     resolvedItems.map((r) => ({ unitPrice: r.prod.price, qty: r.qty, category: r.prod.category })),
     promoRate,
-    body?.redeemPoints || 0,
-    body?.paymentMethod || "razorpay"
+    allowedPoints,
+    effectiveMethod
   );
 
   return {
@@ -1055,7 +1071,7 @@ app.post("/api/payments/razorpay/create-order", requireAuth, async (req, res) =>
     }
   }
 
-  const prep = await prepareOrderInput(req.body);
+  const prep = await prepareOrderInput(req.body, req.user, "razorpay");
   if (prep.error) return res.status(prep.status).json({ error: prep.error });
 
   const cfg = getRazorpayConfig();
@@ -1114,7 +1130,10 @@ app.post("/api/payments/razorpay/create-order", requireAuth, async (req, res) =>
     promoCode: prep.promoCode,
     subtotal: prep.subtotal,
     discount: prep.discount,
+    pointsRedeemed: prep.pointsRedeemed || 0,
+    pointsEarned: prep.pointsEarned || 0,
     shippingFee: prep.shippingFee,
+    codFee: 0,
     total: prep.total,
     status: "Placed",
     items: prep.resolvedItems.map((r) => ({
@@ -1285,11 +1304,10 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     }
   }
 
-  const prep = await prepareOrderInput(req.body);
-  if (prep.error) return res.status(prep.status).json({ error: prep.error });
-
   const requestedMethod = req.body?.paymentMethod;
   const safeMethod = ["cod", "card", "upi"].includes(requestedMethod) ? requestedMethod : "cod";
+  const prep = await prepareOrderInput(req.body, req.user, safeMethod);
+  if (prep.error) return res.status(prep.status).json({ error: prep.error });
 
   const orderItems = prep.resolvedItems.map((r) => ({
     productId: r.prod.code,
@@ -1322,7 +1340,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     promoCode: prep.promoCode,
     subtotal: prep.subtotal,
     discount: prep.discount,
-    pointsRedeemed: req.user ? Math.min(req.user.rewardsPoints || 0, prep.pointsRedeemed || 0) : 0,
+    pointsRedeemed: prep.pointsRedeemed || 0,
     pointsEarned: prep.pointsEarned || 0,
     shippingFee: prep.shippingFee,
     codFee: safeMethod === "cod" ? prep.codFee || 0 : 0,

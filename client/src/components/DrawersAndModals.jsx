@@ -57,6 +57,10 @@ export function CartDrawer({
 
   useEffect(() => {
     setPromoInput(promoCode || "");
+    if (!promoCode) {
+      setPromoMsg("");
+      setPromoOk(false);
+    }
   }, [promoCode]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
@@ -511,12 +515,15 @@ export function QuickViewModal({
                   <div className="qv-actions">
                     <button
                       className="btn btn-primary"
+                      disabled={(product.stock ?? 1) <= 0}
                       onClick={() => {
                         onAddToCart(product, size, 1);
                         onClose();
                       }}
                     >
-                      Add to Bag &mdash; {formatINR(product.price)}
+                      {(product.stock ?? 1) <= 0
+                        ? "Out of Stock"
+                        : `Add to Bag — ${formatINR(product.price)}`}
                     </button>
                     <button
                       className={`qv-wish-btn ${wishlisted ? "active" : ""}`}

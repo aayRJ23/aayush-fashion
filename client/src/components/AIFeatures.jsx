@@ -489,6 +489,12 @@ export function InvoiceModal({ order, onClose }) {
                     <span>-{formatINR(order.discount)}</span>
                   </div>
                 )}
+                {order.pointsRedeemed > 0 && (
+                  <div className="total-row discount-row">
+                    <span>Rewards Redeemed</span>
+                    <span>-{formatINR(order.pointsRedeemed)}</span>
+                  </div>
+                )}
                 <div className="total-row">
                   <span>Shipping</span>
                   <span>{order.shippingFee === 0 ? "Free" : formatINR(order.shippingFee)}</span>

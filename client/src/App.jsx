@@ -241,10 +241,19 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [fetchCatalog]);
 
+  const navigateView = useCallback((nextView) => {
+    setView(nextView);
+    const targetPath = nextView === "privacy" ? "/privacy" : nextView === "terms" ? "/terms" : "/";
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, "", targetPath);
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
   const jumpCategory = (cat) => {
     setSelectedCat(cat);
     if (view !== "home") {
-      setView("home");
+      navigateView("home");
       setTimeout(() => document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" }), 120);
     } else {
       document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" });
@@ -418,10 +427,7 @@ export default function App() {
     <>
       <Navbar
         view={view}
-        onNavigate={(v) => {
-          setView(v);
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }}
+        onNavigate={navigateView}
         onJumpCategory={jumpCategory}
         search={search}
         onSearchChange={setSearch}
@@ -459,7 +465,7 @@ export default function App() {
 
       <main>
         {view === "privacy" || view === "terms" ? (
-          <LegalPage type={view} onBackHome={() => setView("home")} />
+          <LegalPage type={view} onBackHome={() => navigateView("home")} />
         ) : view === "profile" ? (
           <ProfileView
             user={user}
@@ -1066,10 +1072,10 @@ export default function App() {
                 </button>
               </li>
               <li>
-                <button onClick={() => { setView("privacy"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Privacy Policy</button>
+                <button onClick={() => navigateView("privacy")}>Privacy Policy</button>
               </li>
               <li>
-                <button onClick={() => { setView("terms"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Terms of Service</button>
+                <button onClick={() => navigateView("terms")}>Terms of Service</button>
               </li>
             </ul>
           </div>
