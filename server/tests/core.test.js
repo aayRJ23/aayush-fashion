@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { computeOrderTotals, FREE_SHIPPING_THRESHOLD, SHIPPING_FEE } = require("../services/pricing");
+const { computeOrderTotals, FREE_SHIPPING_THRESHOLD, SHIPPING_FEE, buildDefaultSizeStock, sumSizeStock } = require("../services/pricing");
+const { LRUCache, estimatePincodeETA } = require("../services/cache");
 const { sendEmail } = require("../services/email");
 const { generateOtpCode, hashOtpCode, verifyOtpHash } = require("../services/otp");
 const {
@@ -248,4 +249,52 @@ test("computeOrderTotals adds ₹10 COD fee only for non-empty COD orders", () =
   assert.equal(empty.codFee, 0);
   assert.equal(empty.shippingFee, 0);
   assert.equal(empty.total, 0);
+});
+
+test("buildDefaultSizeStock & sumSizeStock split SKU inventory evenly across sizes", () => {
+  const map = buildDefaultSizeStock(["S", "M", "L", "XL"], 10);
+  assert.equal(map.S, 3);
+  assert.equal(map.M, 3);
+  assert.equal(map.L, 2);
+  assert.equal(map.XL, 2);
+  assert.equal(sumSizeStock(map), 10);
+});
+
+test("computeOrderTotals supports Flash Sale discount, Gift Wrap (+₹99), and Gift Card redemption", () => {
+  const res = computeOrderTotals(
+    [{ unitPrice: 4000, qty: 1, category: "Men" }],
+    0,
+    0,
+    "razorpay",
+    { flashDiscountRate: 0.15, giftWrap: true, giftCardBalance: 1000 }
+  );
+  assert.equal(res.flashDiscount, 600);
+  assert.equal(res.giftWrapFee, 99);
+  assert.equal(res.shippingFee, 0);
+  assert.equal(res.giftCardDiscount, 1000);
+  assert.equal(res.total, 2499);
+});
+
+test("LRUCache enforces TTL, LRU eviction, prefix invalidation, and hit ratio stats", () => {
+  const cache = new LRUCache(2);
+  cache.set("products:a", 1, 5000);
+  cache.set("products:b", 2, 5000);
+  assert.equal(cache.get("products:a"), 1);
+  cache.set("storefront", 3, 5000);
+  assert.equal(cache.get("products:b"), undefined);
+  cache.invalidatePrefix("products:");
+  assert.equal(cache.get("products:a"), undefined);
+  const st = cache.stats();
+  assert.equal(st.hits, 1);
+  assert.equal(st.misses, 2);
+});
+
+test("estimatePincodeETA returns zone ETA for valid Indian pincodes and rejects invalid ones", () => {
+  const bad = estimatePincodeETA("0123");
+  assert.ok(bad.error);
+  const mum = estimatePincodeETA("400050");
+  assert.equal(mum.serviceable, true);
+  assert.equal(mum.zone, "Mumbai Metro");
+  assert.equal(mum.codAvailable, true);
+  assert.ok(mum.etaRange.length > 3);
 });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, Suspense, lazy } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Truck,
@@ -12,18 +12,18 @@ import {
   Sparkles,
   Mic,
   MicOff,
-  CheckCircle2
+  CheckCircle2,
+  ThumbsUp,
+  ImagePlus
 } from "lucide-react";
 import { apiRequest, getToken, setToken } from "./api";
-import { getSocket, refreshSocketAuth } from "./socket";
+import { refreshSocketAuth } from "./socket";
 import Navbar from "./components/Navbar";
 import HeroSlider from "./components/HeroSlider";
 import ProductCard from "./components/ProductCard";
-import Chatbot from "./components/Chatbot";
-import OrdersView from "./components/OrdersView";
-import AdminDashboard from "./components/AdminDashboard";
-import ProfileView from "./components/ProfileView";
-import LegalPage from "./components/LegalPage";
+import FlashSaleBanner from "./components/FlashSaleBanner";
+import LiveSupportModal from "./components/LiveSupportModal";
+import Spinner from "./components/Spinner";
 import useVoiceInput from "./hooks/useVoiceInput";
 import { VisualSearchModal, CompareTray, CompareModal } from "./components/AIFeatures";
 import {
@@ -33,6 +33,14 @@ import {
   AuthModal,
   CheckoutModal
 } from "./components/DrawersAndModals";
+
+// Code-split heavy route & widget bundles for faster initial page load
+const Chatbot = lazy(() => import("./components/Chatbot"));
+const OrdersView = lazy(() => import("./components/OrdersView"));
+const AdminDashboard = lazy(() => import("./components/AdminDashboard"));
+const ProfileView = lazy(() => import("./components/ProfileView"));
+const LegalPage = lazy(() => import("./components/LegalPage"));
+const LookView = lazy(() => import("./components/LookView"));
 
 const CATS = ["All", "Men", "Women", "Kids", "Footwear", "Accessories"];
 
@@ -50,8 +58,16 @@ export default function App() {
     const p = window.location.pathname;
     if (p === "/privacy") return "privacy";
     if (p === "/terms") return "terms";
+    if (p.startsWith("/look/")) return "look";
     return "home";
   });
+  const [sharedLookCode, setSharedLookCode] = useState(() => {
+    const p = window.location.pathname;
+    return p.startsWith("/look/") ? p.slice(6).split("/")[0].toUpperCase() : "";
+  });
+  const [flashSale, setFlashSale] = useState(null);
+  const [liveSupportOpen, setLiveSupportOpen] = useState(false);
+  const [revPhoto, setRevPhoto] = useState(null);
   const [reviewRatingFilter, setReviewRatingFilter] = useState(0);
   const [theme, setTheme] = useState(() => localStorage.getItem("aayush_theme_v2") || "light");
   const [user, setUser] = useState(null);
@@ -275,6 +291,7 @@ export default function App() {
     ]);
     setHeroSlides(sf.heroSlides || []);
     setCategories(sf.categories || []);
+    setFlashSale(sf.flashSale || null);
     setAllProducts(prods.products || []);
     setReviews(revs.reviews || []);
     setGlobalRevSummary(rs);
@@ -340,11 +357,21 @@ export default function App() {
     const onPresence = (data) => setOnlineCount(data?.online || 0);
     const onStock = ({ items = [] }) => {
       if (!items.length) return;
-      const map = new Map(items.map((x) => [x.id, x.stock]));
-      const patch = (list) => list.map((p) => (map.has(p.id) ? { ...p, stock: map.get(p.id) } : p));
-      setAllProducts(patch);
-      setCatalog(patch);
-      setQuickProduct((prev) => (prev && map.has(prev.id) ? { ...prev, stock: map.get(prev.id) } : prev));
+      const map = new Map(items.map((x) => [x.id, x]));
+      const patchItem = (p) => {
+        const hit = map.get(p.id);
+        if (!hit) return p;
+        return { ...p, stock: hit.stock, ...(hit.sizeStock ? { sizeStock: hit.sizeStock } : {}) };
+      };
+      setAllProducts((list) => list.map(patchItem));
+      setCatalog((list) => list.map(patchItem));
+      setQuickProduct((prev) => (prev ? patchItem(prev) : prev));
+    };
+    const onFlashSale = ({ sale }) => setFlashSale(sale || null);
+    const onReviewHelpful = ({ reviewId, helpfulCount, helpfulVotes }) => {
+      setReviews((prev) =>
+        prev.map((r) => (r.id === reviewId ? { ...r, helpfulCount, helpfulVotes } : r))
+      );
     };
     const onCatalog = () => {
       loadStorefront().catch(() => {});
@@ -420,6 +447,8 @@ export default function App() {
     socket.on("catalog:stock_updated", onStock);
     socket.on("catalog:changed", onCatalog);
     socket.on("review:created", onReview);
+    socket.on("review:helpful", onReviewHelpful);
+    socket.on("flash_sale:updated", onFlashSale);
     socket.on("wishlist:updated", onWishlist);
     socket.on("rewards:updated", onRewards);
     socket.on("notification:new", onNotificationNew);
@@ -435,6 +464,8 @@ export default function App() {
       socket.off("catalog:stock_updated", onStock);
       socket.off("catalog:changed", onCatalog);
       socket.off("review:created", onReview);
+      socket.off("review:helpful", onReviewHelpful);
+      socket.off("flash_sale:updated", onFlashSale);
       socket.off("wishlist:updated", onWishlist);
       socket.off("rewards:updated", onRewards);
       socket.off("notification:new", onNotificationNew);
@@ -613,11 +644,45 @@ export default function App() {
     try {
       const data = await apiRequest("/api/reviews", {
         method: "POST",
-        body: { city: revCity, rating: revRating, quote: revQuote, productName: "Verified Collection" }
+        body: {
+          city: revCity,
+          rating: revRating,
+          quote: revQuote,
+          productName: "Verified Collection",
+          photoData: revPhoto || undefined
+        }
       });
-      setReviews((prev) => [data.review, ...prev]);
+      setReviews((prev) => (prev.some((r) => r.id === data.review.id) ? prev : [data.review, ...prev]));
       setRevQuote("");
+      setRevPhoto(null);
       showToast(data.review.verifiedPurchase ? "Verified Buyer review published!" : "Thank you for sharing your review!");
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleReviewPhoto = (file) => {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showToast("Please pick an image under 2 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setRevPhoto(typeof reader.result === "string" ? reader.result : null);
+    reader.readAsDataURL(file);
+  };
+
+  const toggleReviewHelpful = async (reviewId) => {
+    if (!requireSignedIn("Please sign in to mark reviews helpful.")) return;
+    try {
+      const res = await apiRequest(`/api/reviews/${reviewId}/helpful`, { method: "POST" });
+      setReviews((prev) =>
+        prev.map((r) =>
+          r.id === reviewId
+            ? { ...r, helpfulCount: res.helpfulCount, helpfulVotes: res.helpfulVotes }
+            : r
+        )
+      );
     } catch (err) {
       showToast(err.message);
     }
@@ -713,8 +778,28 @@ export default function App() {
         showToast={showToast}
       />
 
+      <FlashSaleBanner
+        sale={flashSale}
+        onShopNow={() => {
+          navigateView("home");
+          setTimeout(() => scrollTo("offers"), 140);
+        }}
+      />
+
       <main>
-        {view === "privacy" || view === "terms" ? (
+        <Suspense fallback={<div className="container af-loading-panel"><Spinner size={28} /><span>Loading...</span></div>}>
+        {view === "look" && sharedLookCode ? (
+          <LookView
+            shareCode={sharedLookCode}
+            onBackHome={() => {
+              setSharedLookCode("");
+              navigateView("home");
+            }}
+            onAddBundle={addBundleToCart}
+            onQuickView={openQuickView}
+            showToast={showToast}
+          />
+        ) : view === "privacy" || view === "terms" ? (
           <LegalPage type={view} onBackHome={() => navigateView("home")} />
         ) : view === "profile" ? (
           <ProfileView
@@ -1170,25 +1255,40 @@ export default function App() {
                 </div>
 
                 <div className="reviews-grid">
-                  {reviews.slice(0, 8).map((r) => (
-                    <article key={r.id} className="review-card">
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
-                        <div className="review-stars">{"★".repeat(r.rating)}</div>
-                        {r.verifiedPurchase && (
-                          <span className="verified-buyer-badge">
-                            <CheckCircle2 size={11} /> Verified Buyer
-                          </span>
+                  {reviews.slice(0, 8).map((r) => {
+                    const voted = user && Array.isArray(r.helpfulVotes) && r.helpfulVotes.includes(user.id);
+                    return (
+                      <article key={r.id} className="review-card">
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                          <div className="review-stars">{"★".repeat(r.rating)}</div>
+                          {r.verifiedPurchase && (
+                            <span className="verified-buyer-badge">
+                              <CheckCircle2 size={11} /> Verified Buyer
+                            </span>
+                          )}
+                        </div>
+                        {r.photoData && (
+                          <img src={r.photoData} alt={`Review by ${r.name}`} className="review-photo-thumb" loading="lazy" />
                         )}
-                      </div>
-                      <p className="review-quote">&ldquo;{r.quote}&rdquo;</p>
-                      <div className="review-author">
-                        <strong>
-                          {r.name} &mdash; {r.city}
-                        </strong>
-                        <span>{r.product_name}</span>
-                      </div>
-                    </article>
-                  ))}
+                        <p className="review-quote">&ldquo;{r.quote}&rdquo;</p>
+                        <div className="review-author">
+                          <strong>
+                            {r.name} &mdash; {r.city}
+                          </strong>
+                          <span>{r.product_name}</span>
+                        </div>
+                        <div className="review-helpful-row">
+                          <button
+                            type="button"
+                            className={`review-helpful-btn ${voted ? "active" : ""}`}
+                            onClick={() => toggleReviewHelpful(r.id)}
+                          >
+                            <ThumbsUp size={12} /> Helpful {r.helpfulCount > 0 ? `(${r.helpfulCount})` : ""}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
 
                 <form className="review-form-box" onSubmit={submitReview}>
@@ -1227,9 +1327,25 @@ export default function App() {
                       />
                     </div>
                   </div>
-                  <button className="btn btn-primary btn-sm" style={{ marginTop: "0.9rem" }} type="submit">
-                    {user ? "Submit Review" : "Sign In & Review"}
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginTop: "0.9rem", flexWrap: "wrap" }}>
+                    <button className="btn btn-primary btn-sm" type="submit">
+                      {user ? "Submit Review" : "Sign In & Review"}
+                    </button>
+                    <label className="btn btn-outline btn-sm" style={{ cursor: "pointer" }}>
+                      <ImagePlus size={14} /> {revPhoto ? "Photo Attached ✓" : "Add Photo"}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        style={{ display: "none" }}
+                        onChange={(e) => handleReviewPhoto(e.target.files?.[0])}
+                      />
+                    </label>
+                    {revPhoto && (
+                      <button type="button" className="btn-text" onClick={() => setRevPhoto(null)}>
+                        Remove photo
+                      </button>
+                    )}
+                  </div>
                 </form>
               </div>
             </section>
@@ -1266,6 +1382,7 @@ export default function App() {
             </section>
           </>
         )}
+        </Suspense>
       </main>
 
       <footer className="site-footer">
@@ -1357,6 +1474,7 @@ export default function App() {
         onRemove={removeFromCart}
         promoCode={promoCode}
         promoRateOverride={promoRate || undefined}
+        flashSale={flashSale}
         onApplyPromo={handleApplyPromo}
         onCheckout={() => {
           if (!user) {
@@ -1433,6 +1551,7 @@ export default function App() {
         cart={cart}
         promoCode={promoCode}
         promoRateOverride={promoRate || undefined}
+        flashSale={flashSale}
         user={user}
         onOrderCreated={() => {
           setCart([]);
@@ -1461,12 +1580,21 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <Chatbot
-        onQuickView={openQuickView}
-        onJumpCategory={jumpCategory}
-        onApplyPromo={handleApplyPromo}
-        onNavigate={(v) => setView(v)}
-        onAddBundle={addBundleToCart}
+      <Suspense fallback={null}>
+        <Chatbot
+          onQuickView={openQuickView}
+          onJumpCategory={jumpCategory}
+          onApplyPromo={handleApplyPromo}
+          onNavigate={(v) => setView(v)}
+          onAddBundle={addBundleToCart}
+          onOpenLiveSupport={() => setLiveSupportOpen(true)}
+        />
+      </Suspense>
+
+      <LiveSupportModal
+        open={liveSupportOpen}
+        onClose={() => setLiveSupportOpen(false)}
+        user={user}
       />
 
       <div className="toast-container" aria-live="polite">

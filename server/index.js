@@ -18,7 +18,12 @@ const {
   IdempotencyKey,
   OtpCode,
   AdminAuditLog,
-  Notification
+  Notification,
+  FlashSale,
+  GiftCard,
+  SavedLook,
+  SupportMessage,
+  UserSession
 } = require("./models");
 const {
   connectDB,
@@ -31,7 +36,20 @@ const {
   serializeReview
 } = require("./config/db");
 const { STORE_HERO_SLIDES, STORE_CATEGORIES } = require("./seed/catalog");
-const { FREE_SHIPPING_THRESHOLD, SHIPPING_FEE, computeOrderTotals } = require("./services/pricing");
+const {
+  FREE_SHIPPING_THRESHOLD,
+  SHIPPING_FEE,
+  GIFT_WRAP_FEE,
+  buildDefaultSizeStock,
+  sumSizeStock,
+  computeOrderTotals
+} = require("./services/pricing");
+const {
+  appCache,
+  recordApiLatency,
+  getLatencyStats,
+  estimatePincodeETA
+} = require("./services/cache");
 const {
   isEmailConfigured,
   getEmailProvider,
@@ -64,10 +82,15 @@ const {
   broadcastCatalogChanged,
   broadcastStockUpdate,
   broadcastReviewCreated,
+  broadcastReviewHelpful,
   broadcastPromosChanged,
   broadcastToUser,
   broadcastNotification,
   broadcastNotificationSync,
+  broadcastFlashSale,
+  broadcastSupportMessage,
+  broadcastSupportRead,
+  getRealtimeRoomStats,
   getSSEClientCount
 } = require("./services/realtime");
 const {
@@ -142,16 +165,19 @@ async function prepareOrderInput(body, authUser = null, forcedMethod = null) {
     const prod = await Product.findOne({ code: String(raw.id || "") });
     if (!prod) return { error: "One of the items is no longer available.", status: 400 };
     const qty = Math.min(20, Math.max(1, Math.floor(Number(raw.qty) || 1)));
-    if ((prod.stock ?? 0) < qty) {
+    const reqSize = String(raw.size || prod.sizes?.[0] || "One Size").slice(0, 24);
+    const hasSizeMap = prod.sizeStock && typeof prod.sizeStock === "object" && Object.keys(prod.sizeStock).length > 0;
+    const availForSize = hasSizeMap ? Math.max(0, Math.floor(Number(prod.sizeStock[reqSize]) || 0)) : (prod.stock ?? 0);
+    if (availForSize < qty) {
       return {
-        error: `Sorry, only ${prod.stock ?? 0} left in stock for "${prod.name}".`,
+        error: `Sorry, only ${availForSize} left in size ${reqSize} for "${prod.name}".`,
         status: 409
       };
     }
     subtotal += prod.price * qty;
     resolvedItems.push({
       prod,
-      size: String(raw.size || "One Size").slice(0, 24),
+      size: reqSize,
       qty
     });
   }
@@ -171,12 +197,32 @@ async function prepareOrderInput(body, authUser = null, forcedMethod = null) {
     allowedPoints = Math.min(userDoc?.rewardsPoints || 0, requestedPoints);
   }
 
+  // Active flash sale check
+  const activeFlash = await getActiveFlashSale();
+  const flashDiscountRate = activeFlash ? activeFlash.discountPercent / 100 : 0;
+
+  // Gift wrap & Digital Gift Card validation
+  const giftWrap = Boolean(body?.giftWrap);
+  const giftNote = String(body?.giftNote || "").trim().slice(0, 180);
+  const rawGiftCard = String(body?.giftCardCode || "").trim().toUpperCase();
+  let giftCardCode = null;
+  let giftCardBalance = 0;
+  if (rawGiftCard) {
+    const gc = await GiftCard.findOne({ code: rawGiftCard, active: true }).lean();
+    if (!gc || gc.balance <= 0 || (gc.expiresAt && new Date(gc.expiresAt) < new Date())) {
+      return { error: "Invalid, expired, or empty gift card code.", status: 400 };
+    }
+    giftCardCode = gc.code;
+    giftCardBalance = gc.balance;
+  }
+
   const effectiveMethod = forcedMethod || (body?.paymentMethod === "cod" ? "cod" : "razorpay");
   const totals = computeOrderTotals(
     resolvedItems.map((r) => ({ unitPrice: r.prod.price, qty: r.qty, category: r.prod.category })),
     promoRate,
     allowedPoints,
-    effectiveMethod
+    effectiveMethod,
+    { flashDiscountRate, giftWrap, giftCardBalance }
   );
 
   return {
@@ -194,27 +240,104 @@ async function prepareOrderInput(body, authUser = null, forcedMethod = null) {
         : null,
     discountType: totals.discountType,
     subtotal: totals.subtotal,
+    flashDiscount: totals.flashDiscount,
+    flashSaleTitle: activeFlash?.title || null,
     discount: totals.discount,
     pointsRedeemed: totals.pointsRedeemed,
     pointsEarned: totals.pointsEarned,
     shippingFee: totals.shippingFee,
     codFee: totals.codFee,
+    giftWrap,
+    giftWrapFee: totals.giftWrapFee,
+    giftNote,
+    giftCardCode,
+    giftCardDiscount: totals.giftCardDiscount,
     total: totals.total,
     orderCode: "AF-" + crypto.randomInt(100000, 999999)
   };
+}
+
+async function getActiveFlashSale() {
+  const now = new Date();
+  const sale = await FlashSale.findOne({
+    active: true,
+    startsAt: { $lte: now },
+    endsAt: { $gt: now }
+  })
+    .sort({ endsAt: 1 })
+    .lean();
+  if (!sale) return null;
+  return {
+    id: String(sale._id),
+    title: sale.title,
+    discountPercent: sale.discountPercent,
+    category: sale.category || "All",
+    startsAt: sale.startsAt,
+    endsAt: sale.endsAt,
+    active: true
+  };
+}
+
+async function applyOrderGiftCard(giftCardCode, discountAmount) {
+  if (!giftCardCode || !discountAmount || discountAmount <= 0) return;
+  const gc = await GiftCard.findOne({ code: giftCardCode, active: true });
+  if (!gc) return;
+  gc.balance = Math.max(0, gc.balance - Math.floor(discountAmount));
+  if (gc.balance === 0) gc.active = false;
+  await gc.save();
+}
+
+function parseDeviceLabel(req) {
+  const ua = String(req?.headers?.["user-agent"] || "");
+  if (/iPhone/i.test(ua)) return "iPhone Safari";
+  if (/Android/i.test(ua)) return "Android Browser";
+  if (/Edg\//i.test(ua)) return "Microsoft Edge";
+  if (/Chrome\//i.test(ua)) return "Google Chrome";
+  if (/Firefox\//i.test(ua)) return "Mozilla Firefox";
+  if (/Safari\//i.test(ua)) return "Safari";
+  return "Web Browser";
+}
+
+async function issueUserSessionToken(userDoc, req) {
+  const jti = crypto.randomBytes(12).toString("hex");
+  const ttlSec = 60 * 60 * 24 * 7;
+  const expiresAt = new Date(Date.now() + ttlSec * 1000);
+  try {
+    await UserSession.create({
+      userId: userDoc._id,
+      jti,
+      deviceLabel: parseDeviceLabel(req),
+      ip: String(req?.headers?.["x-forwarded-for"] || req?.socket?.remoteAddress || "").split(",")[0].trim().slice(0, 45),
+      lastActiveAt: new Date(),
+      expiresAt
+    });
+  } catch {
+    // non-fatal
+  }
+  return signToken({ sub: String(userDoc._id), role: userDoc.role, jti }, ttlSec);
 }
 
 async function restoreOrderStock(orderItems) {
   const changes = [];
   for (const item of orderItems || []) {
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    const updated = await Product.findOneAndUpdate(
-      { code: item.productId },
-      { $inc: { stock: qty } },
-      { new: true }
-    );
-    if (updated) changes.push({ id: updated.code, stock: updated.stock });
+    const prod = await Product.findOne({ code: item.productId });
+    if (!prod) continue;
+    const sz = String(item.size || prod.sizes?.[0] || "One Size");
+    if (prod.sizeStock && typeof prod.sizeStock === "object" && Object.keys(prod.sizeStock).length > 0) {
+      const nextMap = { ...prod.sizeStock };
+      nextMap[sz] = Math.max(0, Math.floor(Number(nextMap[sz]) || 0)) + qty;
+      prod.sizeStock = nextMap;
+      prod.markModified("sizeStock");
+      prod.stock = sumSizeStock(nextMap);
+    } else {
+      prod.stock = (prod.stock ?? 0) + qty;
+    }
+    await prod.save();
+    changes.push({ id: prod.code, stock: prod.stock, sizeStock: prod.sizeStock });
   }
+  appCache.invalidatePrefix("products:");
+  appCache.invalidatePrefix("storefront");
   broadcastStockUpdate(changes);
 }
 
@@ -346,46 +469,68 @@ async function applyOrderRewards(userId, order) {
   });
 }
 
-// Atomic conditional stock decrement with rollback on partial failure
+// Atomic conditional stock decrement (per-size SKU aware) with rollback on partial failure
 async function decrementOrderStock(orderItems) {
   const decremented = [];
   const changes = [];
   for (const item of orderItems || []) {
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    const updated = await Product.findOneAndUpdate(
-      { code: item.productId, stock: { $gte: qty } },
-      { $inc: { stock: -qty } },
-      { new: true }
-    );
-    if (!updated) {
-      // Roll back previously decremented items so inventory stays consistent
-      for (const prev of decremented) {
-        await Product.updateOne({ code: prev.code }, { $inc: { stock: prev.qty } });
-      }
+    const sz = String(item.size || "One Size");
+    const prod = await Product.findOne({ code: item.productId });
+    if (!prod) {
+      for (const prev of decremented) await restoreOrderStock([prev.item]);
       return { ok: false, failedProductId: item.productId, failedName: item.name };
     }
-    decremented.push({ code: item.productId, qty });
-    changes.push({ id: updated.code, stock: updated.stock });
-    if (updated.stock === 0) {
+
+    const hasSizeMap = prod.sizeStock && typeof prod.sizeStock === "object" && Object.keys(prod.sizeStock).length > 0;
+    if (hasSizeMap) {
+      const currSzStock = Math.max(0, Math.floor(Number(prod.sizeStock[sz]) || 0));
+      if (currSzStock < qty) {
+        for (const prev of decremented) await restoreOrderStock([prev.item]);
+        return { ok: false, failedProductId: item.productId, failedName: `${item.name} (${sz})` };
+      }
+      const nextMap = { ...prod.sizeStock, [sz]: currSzStock - qty };
+      prod.sizeStock = nextMap;
+      prod.markModified("sizeStock");
+      prod.stock = sumSizeStock(nextMap);
+      await prod.save();
+    } else {
+      const updated = await Product.findOneAndUpdate(
+        { code: item.productId, stock: { $gte: qty } },
+        { $inc: { stock: -qty } },
+        { new: true }
+      );
+      if (!updated) {
+        for (const prev of decremented) await restoreOrderStock([prev.item]);
+        return { ok: false, failedProductId: item.productId, failedName: item.name };
+      }
+      prod.stock = updated.stock;
+    }
+
+    decremented.push({ code: item.productId, qty, item });
+    changes.push({ id: prod.code, stock: prod.stock, sizeStock: prod.sizeStock });
+    if (prod.stock === 0) {
       createNotification({
         recipientRole: "admin",
         type: "alert",
         title: "Out of Stock",
-        message: `${updated.name} just sold out! Restock soon to avoid missed orders.`,
+        message: `${prod.name} just sold out! Restock soon to avoid missed orders.`,
         linkView: "admin",
-        meta: { productId: updated.code, tab: "products" }
+        meta: { productId: prod.code, tab: "products" }
       });
-    } else if (updated.stock <= 5) {
+    } else if (prod.stock <= 5) {
       createNotification({
         recipientRole: "admin",
         type: "alert",
         title: "Low Stock Warning",
-        message: `${updated.name} has only ${updated.stock} unit(s) remaining.`,
+        message: `${prod.name} has only ${prod.stock} unit(s) remaining.`,
         linkView: "admin",
-        meta: { productId: updated.code, tab: "products" }
+        meta: { productId: prod.code, tab: "products" }
       });
     }
   }
+  appCache.invalidatePrefix("products:");
+  appCache.invalidatePrefix("storefront");
   broadcastStockUpdate(changes);
   return { ok: true };
 }
@@ -472,8 +617,17 @@ const aiLimiter = createRateLimiter({ windowMs: 60_000, max: 35, message: "AI re
 app.use(securityHeaders);
 app.use(cors());
 app.use("/api/ai/visual-search", express.json({ limit: "6mb" }));
+app.use("/api/reviews", express.json({ limit: "4mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.use(sanitizeBody);
+app.use("/api/", (req, res, next) => {
+  const start = process.hrtime.bigint();
+  res.on("finish", () => {
+    const ms = Number(process.hrtime.bigint() - start) / 1e6;
+    recordApiLatency(ms, req.method, req.path, res.statusCode);
+  });
+  next();
+});
 app.use("/api/", apiLimiter);
 
 function serializeUser(u) {
@@ -514,13 +668,23 @@ function serializeUser(u) {
   };
 }
 
-// Attach authenticated user if Bearer token is valid
+// Attach authenticated user if Bearer token is valid & session not revoked
 async function authOptional(req, _res, next) {
   try {
     const header = req.headers.authorization || "";
     if (header.startsWith("Bearer ")) {
       const payload = verifyToken(header.slice(7));
       if (payload?.sub && mongoose.Types.ObjectId.isValid(payload.sub)) {
+        if (payload.jti) {
+          const sess = await UserSession.findOne({ jti: payload.jti }).lean();
+          if (sess && sess.revoked) return next();
+          if (sess) {
+            req.sessionJti = payload.jti;
+            if (!sess.lastActiveAt || Date.now() - new Date(sess.lastActiveAt).getTime() > 5 * 60_000) {
+              UserSession.updateOne({ _id: sess._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
+            }
+          }
+        }
         const user = await User.findById(payload.sub)
           .select("name email role authProvider phone address styleProfile addresses wishlist rewardsPoints rewardsHistory createdAt")
           .lean();
@@ -562,9 +726,15 @@ app.get("/api/health", async (_req, res) => {
 });
 
 app.get("/api/storefront", async (_req, res) => {
+  const cached = appCache.get("storefront");
+  if (cached) {
+    res.setHeader("X-Cache", "HIT");
+    return res.json(cached);
+  }
   const agg = await Product.aggregate([{ $group: { _id: "$category", count: { $sum: 1 } } }]);
   const map = Object.fromEntries(agg.map((a) => [a._id, a.count]));
-  res.json({
+  const flashSale = await getActiveFlashSale();
+  const payload = {
     heroSlides: STORE_HERO_SLIDES.map((s) => ({
       ...s,
       image: s.image.startsWith("/") ? s.image : `/${s.image}`
@@ -573,15 +743,26 @@ app.get("/api/storefront", async (_req, res) => {
       ...c,
       image: c.image.startsWith("/") ? c.image : `/${c.image}`,
       count: map[c.name] || 0
-    }))
-  });
+    })),
+    flashSale
+  };
+  appCache.set("storefront", payload, 30_000);
+  res.setHeader("X-Cache", "MISS");
+  res.json(payload);
 });
 
 // =============================================================
-// PRODUCTS
+// PRODUCTS (LRU CACHED)
 // =============================================================
 app.get("/api/products", async (req, res) => {
   const { category, search, sort, offer, isNew } = req.query;
+  const cacheKey = `products:${JSON.stringify({ category: category || "", search: search || "", sort: sort || "", offer: offer || "", isNew: isNew || "" })}`;
+  const cached = appCache.get(cacheKey);
+  if (cached) {
+    res.setHeader("X-Cache", "HIT");
+    return res.json(cached);
+  }
+
   const filter = {};
   if (category && category !== "All") filter.category = String(category);
   if (offer === "true" || offer === "1") filter.isOffer = true;
@@ -598,7 +779,10 @@ app.get("/api/products", async (req, res) => {
   else if (sort === "rating-desc") sortObj = { rating: -1, reviews: -1 };
 
   const docs = await Product.find(filter).sort(sortObj).lean();
-  res.json({ products: docs.map(serializeProduct), total: docs.length });
+  const payload = { products: docs.map(serializeProduct), total: docs.length };
+  appCache.set(cacheKey, payload, 25_000);
+  res.setHeader("X-Cache", "MISS");
+  res.json(payload);
 });
 
 app.get("/api/products/recommendations", async (req, res) => {
@@ -670,7 +854,7 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
     role: "customer"
   });
   const user = { id: String(created._id), name: created.name, email: created.email, role: created.role };
-  const token = signToken({ sub: user.id, role: user.role });
+  const token = await issueUserSessionToken(created, req);
   createNotification({
     recipientId: user.id,
     type: "system",
@@ -699,7 +883,7 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
     return res.status(401).json({ error: "Invalid email or password." });
   }
   const user = { id: String(row._id), name: row.name, email: row.email, role: row.role };
-  const token = signToken({ sub: user.id, role: user.role });
+  const token = await issueUserSessionToken(row, req);
   res.json({ token, user });
 });
 
@@ -1029,6 +1213,14 @@ app.post("/api/reviews", requireAuth, async (req, res) => {
     status: { $ne: "Cancelled" }
   });
 
+  const photoDataRaw = req.body?.photoData;
+  const photoData =
+    typeof photoDataRaw === "string" &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(photoDataRaw) &&
+    photoDataRaw.length < 1_800_000
+      ? photoDataRaw
+      : null;
+
   const created = await Review.create({
     userId: req.user.id,
     name: req.user.name,
@@ -1036,7 +1228,8 @@ app.post("/api/reviews", requireAuth, async (req, res) => {
     productName,
     rating,
     quote,
-    verifiedPurchase: Boolean(hasOrder)
+    verifiedPurchase: Boolean(hasOrder),
+    photoData
   });
   const serialized = serializeReview(created);
   broadcastReviewCreated(serialized);
@@ -1056,6 +1249,27 @@ app.post("/api/reviews", requireAuth, async (req, res) => {
     meta: { tab: "reviews" }
   });
   res.status(201).json({ review: serialized });
+});
+
+app.post("/api/reviews/:id/helpful", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid review ID." });
+  }
+  const rev = await Review.findById(req.params.id);
+  if (!rev) return res.status(404).json({ error: "Review not found." });
+  const uid = String(req.user.id);
+  const votes = Array.isArray(rev.helpfulVotes) ? [...rev.helpfulVotes] : [];
+  const idx = votes.indexOf(uid);
+  let voted = false;
+  if (idx >= 0) votes.splice(idx, 1);
+  else {
+    votes.push(uid);
+    voted = true;
+  }
+  rev.helpfulVotes = votes;
+  await rev.save();
+  broadcastReviewHelpful(String(rev._id), votes.length, votes);
+  res.json({ ok: true, voted, helpfulCount: votes.length, helpfulVotes: votes });
 });
 
 // =============================================================
@@ -1363,11 +1577,18 @@ app.post("/api/payments/razorpay/create-order", requireAuth, async (req, res) =>
     razorpayOrderId,
     promoCode: prep.promoCode,
     subtotal: prep.subtotal,
+    flashDiscount: prep.flashDiscount || 0,
+    flashSaleTitle: prep.flashSaleTitle || null,
     discount: prep.discount,
     pointsRedeemed: prep.pointsRedeemed || 0,
     pointsEarned: prep.pointsEarned || 0,
     shippingFee: prep.shippingFee,
     codFee: 0,
+    giftWrap: Boolean(prep.giftWrap),
+    giftWrapFee: prep.giftWrapFee || 0,
+    giftNote: prep.giftNote || "",
+    giftCardCode: prep.giftCardCode || null,
+    giftCardDiscount: prep.giftCardDiscount || 0,
     total: prep.total,
     status: "Placed",
     items: prep.resolvedItems.map((r) => ({
@@ -1489,6 +1710,9 @@ app.post("/api/payments/razorpay/verify", async (req, res) => {
   if (updated) {
     const stockRes = await decrementOrderStock(updated.items);
     if (updated.userId) applyOrderRewards(updated.userId, updated).catch(() => {});
+    if (updated.giftCardCode && updated.giftCardDiscount > 0) {
+      applyOrderGiftCard(updated.giftCardCode, updated.giftCardDiscount).catch(() => {});
+    }
     const serialized = serializeOrder(updated);
     sendOrderConfirmationEmail(serialized).catch(() => {});
     broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
@@ -1589,11 +1813,18 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     paymentChannel: safeMethod,
     promoCode: prep.promoCode,
     subtotal: prep.subtotal,
+    flashDiscount: prep.flashDiscount || 0,
+    flashSaleTitle: prep.flashSaleTitle || null,
     discount: prep.discount,
     pointsRedeemed: prep.pointsRedeemed || 0,
     pointsEarned: prep.pointsEarned || 0,
     shippingFee: prep.shippingFee,
     codFee: safeMethod === "cod" ? prep.codFee || 0 : 0,
+    giftWrap: Boolean(prep.giftWrap),
+    giftWrapFee: prep.giftWrapFee || 0,
+    giftNote: prep.giftNote || "",
+    giftCardCode: prep.giftCardCode || null,
+    giftCardDiscount: prep.giftCardDiscount || 0,
     total: prep.total,
     status: "Placed",
     items: orderItems
@@ -1601,6 +1832,9 @@ app.post("/api/orders", requireAuth, async (req, res) => {
 
   if (req.user) {
     applyOrderRewards(req.user.id, order).catch(() => {});
+  }
+  if (order.giftCardCode && order.giftCardDiscount > 0) {
+    applyOrderGiftCard(order.giftCardCode, order.giftCardDiscount).catch(() => {});
   }
 
   const serialized = serializeOrder(order);
@@ -2083,6 +2317,12 @@ app.post("/api/admin/products", requireAdmin, async (req, res) => {
   const price = Math.max(99, Math.floor(Number(b.price) || 0));
   if (!name || !price) return res.status(400).json({ error: "Product name and valid price required." });
 
+  const sizes = Array.isArray(b.sizes) && b.sizes.length ? b.sizes : ["S", "M", "L", "XL"];
+  const totalStock = Math.max(0, Math.floor(Number(b.stock) || 20));
+  const sizeStock =
+    b.sizeStock && typeof b.sizeStock === "object"
+      ? Object.fromEntries(sizes.map((s) => [s, Math.max(0, Math.floor(Number(b.sizeStock[s]) || 0))]))
+      : buildDefaultSizeStock(sizes, totalStock);
   const img = String(b.image || "/images/men-blazer.jpg").trim();
   const created = await Product.create({
     code: "p" + Date.now().toString(36),
@@ -2097,12 +2337,15 @@ app.post("/api/admin/products", requireAdmin, async (req, res) => {
     badge: b.badge ? String(b.badge).trim() : null,
     isNewArrival: Boolean(b.isNew),
     isOffer: Boolean(b.isOffer),
-    sizes: Array.isArray(b.sizes) && b.sizes.length ? b.sizes : ["S", "M", "L", "XL"],
+    sizes,
+    sizeStock,
     color: String(b.color || "Classic Black").trim(),
     colorHex: String(b.colorHex || "#161412").trim(),
     description: String(b.description || "Curated atelier release from Aayush Fashion.").trim(),
-    stock: Math.max(0, Math.floor(Number(b.stock) || 20))
+    stock: sumSizeStock(sizeStock)
   });
+  appCache.invalidatePrefix("products:");
+  appCache.invalidatePrefix("storefront");
   await logAdminAction(req, "PRODUCT_CREATED", created.code, `${created.name} (₹${created.price})`);
   const serialized = serializeProduct(created);
   broadcastCatalogChanged("created", serialized);
@@ -2130,21 +2373,37 @@ app.put("/api/admin/products/:id", requireAdmin, async (req, res) => {
   if (b.badge !== undefined) existing.badge = b.badge ? String(b.badge).trim() : null;
   if (b.isNew !== undefined) existing.isNewArrival = Boolean(b.isNew);
   if (b.isOffer !== undefined) existing.isOffer = Boolean(b.isOffer);
-  if (b.stock !== undefined) existing.stock = Math.max(0, Math.floor(Number(b.stock)));
+  if (b.sizeStock && typeof b.sizeStock === "object") {
+    const sizes = existing.sizes || ["One Size"];
+    existing.sizeStock = Object.fromEntries(
+      sizes.map((s) => [s, Math.max(0, Math.floor(Number(b.sizeStock[s]) || 0))])
+    );
+    existing.markModified("sizeStock");
+    existing.stock = sumSizeStock(existing.sizeStock);
+  } else if (b.stock !== undefined) {
+    const newTotal = Math.max(0, Math.floor(Number(b.stock)));
+    existing.stock = newTotal;
+    existing.sizeStock = buildDefaultSizeStock(existing.sizes || ["One Size"], newTotal);
+    existing.markModified("sizeStock");
+  }
   if (b.color !== undefined) existing.color = String(b.color).trim();
   if (b.description !== undefined) existing.description = String(b.description).trim();
   await existing.save();
+  appCache.invalidatePrefix("products:");
+  appCache.invalidatePrefix("storefront");
   const alertsTriggered = await checkAndTriggerAlerts(existing, oldPrice, oldStock);
   await logAdminAction(req, "PRODUCT_UPDATED", existing.code, `${existing.name} (₹${existing.price}, stock ${existing.stock})`);
   const serialized = serializeProduct(existing);
   broadcastCatalogChanged("updated", serialized);
-  broadcastStockUpdate([{ id: existing.code, stock: existing.stock }]);
+  broadcastStockUpdate([{ id: existing.code, stock: existing.stock, sizeStock: existing.sizeStock }]);
   res.json({ product: serialized, alertsTriggered });
 });
 
 app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
   const del = await Product.deleteOne({ code: req.params.id });
   if (del.deletedCount === 0) return res.status(404).json({ error: "Product not found." });
+  appCache.invalidatePrefix("products:");
+  appCache.invalidatePrefix("storefront");
   await logAdminAction(req, "PRODUCT_DELETED", req.params.id, "Removed from catalog");
   broadcastCatalogChanged("deleted", { id: req.params.id });
   res.json({ ok: true });
@@ -2475,13 +2734,584 @@ app.post("/api/chat", aiLimiter, async (req, res) => {
   res.json(response);
 });
 
+// =============================================================
+// PINCODE ETA CHECKER
+// =============================================================
+app.get("/api/shipping/pincode/:pin", (req, res) => {
+  const result = estimatePincodeETA(req.params.pin);
+  if (result.error) return res.status(400).json(result);
+  res.json(result);
+});
+
+// =============================================================
+// TIMED FLASH DROPS / LIVE SALE ENGINE
+// =============================================================
+app.get("/api/flash-sale/active", async (_req, res) => {
+  const sale = await getActiveFlashSale();
+  res.json({ sale });
+});
+
+app.get("/api/admin/flash-sales", requireAdmin, async (_req, res) => {
+  const rows = await FlashSale.find().sort({ createdAt: -1 }).limit(20).lean();
+  res.json({
+    sales: rows.map((s) => ({
+      id: String(s._id),
+      title: s.title,
+      discountPercent: s.discountPercent,
+      category: s.category,
+      startsAt: s.startsAt,
+      endsAt: s.endsAt,
+      active: Boolean(s.active && new Date(s.endsAt) > new Date())
+    }))
+  });
+});
+
+app.post("/api/admin/flash-sales", requireAdmin, async (req, res) => {
+  const title = String(req.body?.title || "Midnight Atelier Drop").trim().slice(0, 90);
+  const discountPercent = Math.min(60, Math.max(5, Math.floor(Number(req.body?.discountPercent) || 15)));
+  const durationHours = Math.min(72, Math.max(1, Number(req.body?.durationHours) || 2));
+  const category = String(req.body?.category || "All").trim();
+  const startsAt = new Date();
+  const endsAt = new Date(Date.now() + durationHours * 60 * 60 * 1000);
+
+  await FlashSale.updateMany({ active: true }, { $set: { active: false } });
+  const created = await FlashSale.create({ title, discountPercent, category, startsAt, endsAt, active: true });
+  const saleObj = {
+    id: String(created._id),
+    title: created.title,
+    discountPercent: created.discountPercent,
+    category: created.category,
+    startsAt: created.startsAt,
+    endsAt: created.endsAt,
+    active: true
+  };
+  appCache.invalidatePrefix("storefront");
+  broadcastFlashSale(saleObj);
+  await logAdminAction(req, "FLASH_SALE_STARTED", title, `${discountPercent}% off for ${durationHours}h`);
+  createNotification({
+    recipientRole: "all",
+    type: "promo",
+    title: `Flash Drop LIVE: ${discountPercent}% Off!`,
+    message: `${title} — ends in ${durationHours} hour(s). Instant discount applied automatically at checkout.`,
+    linkView: "offers"
+  });
+  res.status(201).json({ sale: saleObj });
+});
+
+app.delete("/api/admin/flash-sales/:id", requireAdmin, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid flash sale ID." });
+  }
+  await FlashSale.updateOne({ _id: req.params.id }, { $set: { active: false } });
+  appCache.invalidatePrefix("storefront");
+  broadcastFlashSale(await getActiveFlashSale());
+  await logAdminAction(req, "FLASH_SALE_ENDED", req.params.id, "Ended early by admin");
+  res.json({ ok: true });
+});
+
+// =============================================================
+// DIGITAL GIFT CARDS
+// =============================================================
+function generateGiftCardCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let part = "";
+  for (let i = 0; i < 6; i++) part += chars[crypto.randomInt(0, chars.length)];
+  return `AF-GIFT-${part}`;
+}
+
+app.get("/api/gift-cards/validate/:code", async (req, res) => {
+  const code = String(req.params.code || "").trim().toUpperCase();
+  const gc = await GiftCard.findOne({ code, active: true }).lean();
+  if (!gc || gc.balance <= 0 || (gc.expiresAt && new Date(gc.expiresAt) < new Date())) {
+    return res.status(404).json({ error: "Invalid, expired, or depleted gift card code." });
+  }
+  res.json({
+    valid: true,
+    code: gc.code,
+    balance: gc.balance,
+    initialValue: gc.initialValue,
+    expiresAt: gc.expiresAt
+  });
+});
+
+app.get("/api/gift-cards/mine", requireAuth, async (req, res) => {
+  const rows = await GiftCard.find({
+    $or: [{ purchasedBy: req.user.id }, { recipientEmail: req.user.email.toLowerCase() }]
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+  res.json({
+    giftCards: rows.map((g) => ({
+      id: String(g._id),
+      code: g.code,
+      initialValue: g.initialValue,
+      balance: g.balance,
+      recipientEmail: g.recipientEmail,
+      message: g.message,
+      active: Boolean(g.active && g.balance > 0),
+      expiresAt: g.expiresAt ? new Date(g.expiresAt).toLocaleDateString("en-IN") : ""
+    }))
+  });
+});
+
+app.post("/api/gift-cards/buy", requireAuth, async (req, res) => {
+  const amount = Math.min(25000, Math.max(500, Math.floor(Number(req.body?.amount) || 1000)));
+  const recipientEmail = String(req.body?.recipientEmail || req.user.email).trim().toLowerCase();
+  const message = String(req.body?.message || "Enjoy curated luxury from Aayush Fashion.").trim().slice(0, 180);
+  const code = generateGiftCardCode();
+  const created = await GiftCard.create({
+    code,
+    initialValue: amount,
+    balance: amount,
+    purchasedBy: req.user.id,
+    recipientEmail,
+    message
+  });
+  createNotification({
+    recipientId: req.user.id,
+    type: "rewards",
+    title: `Gift Card Ready · ${code}`,
+    message: `Your ₹${amount.toLocaleString("en-IN")} digital gift card is active and ready to redeem at checkout.`,
+    linkView: "profile"
+  });
+  res.status(201).json({
+    giftCard: {
+      id: String(created._id),
+      code: created.code,
+      initialValue: created.initialValue,
+      balance: created.balance,
+      recipientEmail: created.recipientEmail,
+      message: created.message,
+      active: true,
+      expiresAt: new Date(created.expiresAt).toLocaleDateString("en-IN")
+    }
+  });
+});
+
+app.get("/api/admin/gift-cards", requireAdmin, async (_req, res) => {
+  const rows = await GiftCard.find().sort({ createdAt: -1 }).lean();
+  res.json({
+    giftCards: rows.map((g) => ({
+      id: String(g._id),
+      code: g.code,
+      initialValue: g.initialValue,
+      balance: g.balance,
+      recipientEmail: g.recipientEmail,
+      active: Boolean(g.active && g.balance > 0),
+      createdAt: g.createdAt ? new Date(g.createdAt).toLocaleDateString("en-IN") : ""
+    }))
+  });
+});
+
+app.post("/api/admin/gift-cards", requireAdmin, async (req, res) => {
+  const amount = Math.min(50000, Math.max(100, Math.floor(Number(req.body?.amount) || 1000)));
+  const recipientEmail = String(req.body?.recipientEmail || "").trim().toLowerCase();
+  const code = String(req.body?.code || generateGiftCardCode()).trim().toUpperCase();
+  const exists = await GiftCard.findOne({ code });
+  if (exists) return res.status(409).json({ error: "Gift card code already exists." });
+  const created = await GiftCard.create({
+    code,
+    initialValue: amount,
+    balance: amount,
+    purchasedBy: req.user.id,
+    recipientEmail,
+    message: String(req.body?.message || "Compliments of Aayush Fashion").slice(0, 180)
+  });
+  await logAdminAction(req, "GIFT_CARD_ISSUED", code, `₹${amount}`);
+  res.status(201).json({ giftCard: created });
+});
+
+app.delete("/api/admin/gift-cards/:id", requireAdmin, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid ID." });
+  await GiftCard.deleteOne({ _id: req.params.id });
+  res.json({ ok: true });
+});
+
+// =============================================================
+// "MY LOOKS" SAVED OUTFIT CLOSET & SHAREABLE LINKS
+// =============================================================
+app.get("/api/looks/mine", requireAuth, async (req, res) => {
+  const looks = await SavedLook.find({ userId: req.user.id }).sort({ createdAt: -1 }).lean();
+  const allIds = [...new Set(looks.flatMap((l) => l.productIds || []))];
+  const prods = allIds.length ? await Product.find({ code: { $in: allIds } }).lean() : [];
+  const pMap = new Map(prods.map((p) => [p.code, serializeProduct(p)]));
+  res.json({
+    looks: looks.map((l) => ({
+      id: String(l._id),
+      shareCode: l.shareCode,
+      title: l.title,
+      note: l.note,
+      views: l.views || 0,
+      items: (l.productIds || []).map((id) => pMap.get(id)).filter(Boolean),
+      createdAt: l.createdAt ? new Date(l.createdAt).toLocaleDateString("en-IN") : ""
+    }))
+  });
+});
+
+app.post("/api/looks", requireAuth, async (req, res) => {
+  const title = String(req.body?.title || "Saved Look").trim().slice(0, 80);
+  const note = String(req.body?.note || "").trim().slice(0, 220);
+  const productIds = Array.isArray(req.body?.productIds)
+    ? [...new Set(req.body.productIds.map((x) => String(x).trim()).filter(Boolean))].slice(0, 6)
+    : [];
+  if (!productIds.length) return res.status(400).json({ error: "Select at least 1 piece to save a look." });
+  const shareCode = "LK" + crypto.randomBytes(3).toString("hex").toUpperCase();
+  const created = await SavedLook.create({
+    shareCode,
+    userId: req.user.id,
+    authorName: req.user.name,
+    title,
+    note,
+    productIds
+  });
+  res.status(201).json({
+    look: {
+      id: String(created._id),
+      shareCode: created.shareCode,
+      title: created.title,
+      note: created.note,
+      productIds: created.productIds
+    }
+  });
+});
+
+app.delete("/api/looks/:id", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid ID." });
+  await SavedLook.deleteOne({ _id: req.params.id, userId: req.user.id });
+  res.json({ ok: true });
+});
+
+app.get("/api/looks/share/:code", async (req, res) => {
+  const shareCode = String(req.params.code || "").trim().toUpperCase();
+  const look = await SavedLook.findOneAndUpdate(
+    { shareCode, isPublic: true },
+    { $inc: { views: 1 } },
+    { new: true }
+  ).lean();
+  if (!look) return res.status(404).json({ error: "Shared look not found." });
+  const prods = await Product.find({ code: { $in: look.productIds || [] } }).lean();
+  res.json({
+    look: {
+      id: String(look._id),
+      shareCode: look.shareCode,
+      title: look.title,
+      note: look.note,
+      authorName: look.authorName,
+      views: look.views,
+      items: prods.map(serializeProduct),
+      createdAt: look.createdAt ? new Date(look.createdAt).toLocaleDateString("en-IN") : ""
+    }
+  });
+});
+
+// =============================================================
+// 1-CLICK SMART SIZE EXCHANGE
+// =============================================================
+app.post("/api/orders/:id/smart-exchange", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid order ID." });
+  }
+  const order = await Order.findById(req.params.id);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  const owns =
+    String(order.userId || "") === req.user.id ||
+    order.customerEmail.toLowerCase() === req.user.email.toLowerCase();
+  if (!owns) return res.status(403).json({ error: "Not authorized for this order." });
+  if (order.status !== "Delivered") {
+    return res.status(400).json({ error: "Size exchange is available after delivery." });
+  }
+  const firstItem = order.items?.[0];
+  if (!firstItem) return res.status(400).json({ error: "No items in order." });
+
+  const prod = await Product.findOne({ code: firstItem.productId }).lean();
+  const sizes = prod?.sizes || ["S", "M", "L", "XL"];
+  const sizeStock = prod?.sizeStock || buildDefaultSizeStock(sizes, prod?.stock ?? 0);
+  const targetSize = String(req.body?.targetSize || "").trim();
+
+  if (!targetSize) {
+    // Suggest available alternative sizes
+    const alternatives = sizes
+      .filter((s) => s !== firstItem.size)
+      .map((s) => ({ size: s, stock: Math.max(0, Math.floor(Number(sizeStock[s]) || 0)) }));
+    return res.json({
+      currentSize: firstItem.size,
+      productName: firstItem.name,
+      alternatives
+    });
+  }
+
+  const avail = Math.max(0, Math.floor(Number(sizeStock[targetSize]) || 0));
+  if (avail <= 0) {
+    return res.status(409).json({ error: `Sorry, size ${targetSize} is currently out of stock.` });
+  }
+  const reason = `Smart size exchange: ${firstItem.size} → ${targetSize} (${firstItem.name})`;
+  order.returnRequest = {
+    type: "exchange",
+    reason,
+    status: "Pending",
+    requestedAt: new Date(),
+    resolvedAt: null,
+    adminNote: ""
+  };
+  await order.save();
+  const serialized = serializeOrder(order);
+  broadcastOrderEvent("order_updated", { ...serialized, userId: order.userId });
+  createNotification({
+    recipientRole: "admin",
+    type: "return",
+    title: `Smart Size Exchange · #${order.orderCode}`,
+    message: `${order.customerName} requested ${firstItem.size} → ${targetSize} for ${firstItem.name}.`,
+    linkView: "admin",
+    meta: { orderCode: order.orderCode, tab: "orders" }
+  });
+  createNotification({
+    recipientId: order.userId,
+    type: "return",
+    title: `Size Exchange Reserved · #${order.orderCode}`,
+    message: `We confirmed ${targetSize} is in stock (${avail} left) and sent your swap request to our concierge.`,
+    linkView: "orders",
+    meta: { orderCode: order.orderCode }
+  });
+  res.json({ ok: true, order: serialized, message: `Exchange request submitted (${firstItem.size} → ${targetSize}).` });
+});
+
+// =============================================================
+// LIVE CUSTOMER ↔ ADMIN CONCIERGE SUPPORT CHAT
+// =============================================================
+app.get("/api/support/messages/:conversationId", async (req, res) => {
+  const cid = String(req.params.conversationId || "").trim().slice(0, 80);
+  if (!cid) return res.status(400).json({ error: "Conversation ID required." });
+  const isOwner = req.user && cid === `user-${req.user.id}`;
+  const isGuestMatch = cid.startsWith("guest-");
+  if (req.user?.role !== "admin" && !isOwner && !isGuestMatch) {
+    return res.status(403).json({ error: "Not authorized for this conversation." });
+  }
+  const rows = await SupportMessage.find({ conversationId: cid }).sort({ createdAt: 1 }).limit(120).lean();
+  res.json({
+    messages: rows.map((m) => ({
+      id: String(m._id),
+      conversationId: m.conversationId,
+      senderRole: m.senderRole,
+      senderName: m.senderName,
+      text: m.text,
+      orderCode: m.orderCode || null,
+      readByAdmin: Boolean(m.readByAdmin),
+      readByCustomer: Boolean(m.readByCustomer),
+      createdAt: m.createdAt
+    }))
+  });
+});
+
+app.post("/api/support/messages", async (req, res) => {
+  const text = String(req.body?.text || "").trim().slice(0, 1200);
+  const cid = String(req.body?.conversationId || "").trim().slice(0, 80);
+  const orderCode = req.body?.orderCode ? String(req.body.orderCode).replace(/^#/, "").trim().toUpperCase().slice(0, 16) : null;
+  if (!cid || !text) return res.status(400).json({ error: "Message and conversation ID required." });
+
+  const isAdminSender = req.user?.role === "admin" && req.body?.asAdmin === true;
+  const msg = await SupportMessage.create({
+    conversationId: cid,
+    userId: isAdminSender ? null : req.user?.id || null,
+    customerName: isAdminSender ? String(req.body?.customerName || "Customer") : (req.user?.name || String(req.body?.customerName || "Guest Shopper").slice(0, 40)),
+    customerEmail: isAdminSender ? "" : (req.user?.email || ""),
+    senderRole: isAdminSender ? "admin" : "customer",
+    senderName: isAdminSender ? req.user.name : (req.user?.name || String(req.body?.customerName || "Guest").slice(0, 40)),
+    text,
+    orderCode,
+    readByAdmin: isAdminSender,
+    readByCustomer: !isAdminSender
+  });
+
+  const payload = {
+    id: String(msg._id),
+    conversationId: msg.conversationId,
+    customerName: msg.customerName,
+    customerEmail: msg.customerEmail,
+    senderRole: msg.senderRole,
+    senderName: msg.senderName,
+    text: msg.text,
+    orderCode: msg.orderCode,
+    readByAdmin: msg.readByAdmin,
+    readByCustomer: msg.readByCustomer,
+    createdAt: msg.createdAt
+  };
+  broadcastSupportMessage(cid, payload);
+
+  if (isAdminSender) {
+    const uid = cid.startsWith("user-") ? cid.slice(5) : null;
+    if (uid) {
+      createNotification({
+        recipientId: uid,
+        type: "system",
+        title: "Concierge Replied",
+        message: text.slice(0, 120),
+        linkView: "home"
+      });
+    }
+  } else {
+    createNotification({
+      recipientRole: "admin",
+      type: "system",
+      title: `Live Chat · ${payload.customerName}`,
+      message: text.slice(0, 110),
+      linkView: "admin",
+      meta: { tab: "support", conversationId: cid }
+    });
+  }
+  res.status(201).json({ message: payload });
+});
+
+app.post("/api/support/read", async (req, res) => {
+  const cid = String(req.body?.conversationId || "").trim().slice(0, 80);
+  if (!cid) return res.status(400).json({ error: "Conversation ID required." });
+  const isAdmin = req.user?.role === "admin" && req.body?.asAdmin === true;
+  if (isAdmin) {
+    await SupportMessage.updateMany({ conversationId: cid, readByAdmin: false }, { $set: { readByAdmin: true } });
+    broadcastSupportRead(cid, "admin");
+  } else {
+    await SupportMessage.updateMany({ conversationId: cid, readByCustomer: false }, { $set: { readByCustomer: true } });
+    broadcastSupportRead(cid, "customer");
+  }
+  res.json({ ok: true });
+});
+
+app.get("/api/admin/support/conversations", requireAdmin, async (_req, res) => {
+  const agg = await SupportMessage.aggregate([
+    { $sort: { createdAt: -1 } },
+    {
+      $group: {
+        _id: "$conversationId",
+        lastMessage: { $first: "$text" },
+        lastAt: { $first: "$createdAt" },
+        lastRole: { $first: "$senderRole" },
+        customerName: { $max: "$customerName" },
+        customerEmail: { $max: "$customerEmail" },
+        unread: {
+          $sum: {
+            $cond: [{ $and: [{ $eq: ["$senderRole", "customer"] }, { $eq: ["$readByAdmin", false] }] }, 1, 0]
+          }
+        }
+      }
+    },
+    { $sort: { lastAt: -1 } },
+    { $limit: 40 }
+  ]);
+  res.json({
+    conversations: agg.map((c) => ({
+      conversationId: c._id,
+      customerName: c.customerName || "Guest Shopper",
+      customerEmail: c.customerEmail || "",
+      lastMessage: c.lastMessage,
+      lastRole: c.lastRole,
+      lastAt: c.lastAt,
+      unread: c.unread
+    }))
+  });
+});
+
+// =============================================================
+// ACTIVE SESSIONS & LOG OUT ALL DEVICES
+// =============================================================
+app.get("/api/profile/sessions", requireAuth, async (req, res) => {
+  const rows = await UserSession.find({ userId: req.user.id, revoked: false })
+    .sort({ lastActiveAt: -1 })
+    .limit(15)
+    .lean();
+  res.json({
+    sessions: rows.map((s) => ({
+      id: String(s._id),
+      deviceLabel: s.deviceLabel,
+      ip: s.ip || "Unknown",
+      isCurrent: Boolean(req.sessionJti && s.jti === req.sessionJti),
+      lastActiveAt: s.lastActiveAt ? new Date(s.lastActiveAt).toLocaleString("en-IN") : "",
+      createdAt: s.createdAt ? new Date(s.createdAt).toLocaleDateString("en-IN") : ""
+    }))
+  });
+});
+
+app.delete("/api/profile/sessions/:id", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: "Invalid session ID." });
+  await UserSession.updateOne({ _id: req.params.id, userId: req.user.id }, { $set: { revoked: true } });
+  res.json({ ok: true });
+});
+
+app.post("/api/profile/sessions/revoke-all", requireAuth, async (req, res) => {
+  await UserSession.updateMany(
+    { userId: req.user.id, ...(req.sessionJti ? { jti: { $ne: req.sessionJti } } : {}) },
+    { $set: { revoked: true } }
+  );
+  createNotification({
+    recipientId: req.user.id,
+    type: "security",
+    title: "Other Sessions Signed Out",
+    message: "All other active devices have been revoked from your account.",
+    linkView: "profile"
+  });
+  res.json({ ok: true, message: "All other devices have been signed out." });
+});
+
+// =============================================================
+// ADMIN SYSTEM HEALTH & OBSERVABILITY
+// =============================================================
+app.get("/api/admin/system-health", requireAdmin, async (_req, res) => {
+  const dbStart = process.hrtime.bigint();
+  let dbOk = true;
+  try {
+    await mongoose.connection.db.admin().ping();
+  } catch {
+    dbOk = false;
+  }
+  const dbPingMs = Math.round((Number(process.hrtime.bigint() - dbStart) / 1e6) * 10) / 10;
+  const mem = process.memoryUsage();
+  const rt = getRealtimeRoomStats();
+  res.json({
+    ok: dbOk,
+    uptimeSeconds: Math.floor(process.uptime()),
+    nodeVersion: process.version,
+    dbPingMs,
+    dbName: mongoose.connection.name,
+    memoryMB: {
+      rss: Math.round(mem.rss / 1024 / 1024),
+      heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
+      heapTotal: Math.round(mem.heapTotal / 1024 / 1024)
+    },
+    cache: appCache.stats(),
+    latency: getLatencyStats(),
+    realtime: rt
+  });
+});
+
 // Express async error handler
 app.use((err, _req, res, _next) => {
   console.error("API error:", err);
   res.status(500).json({ error: "Internal server error." });
 });
 
-// Serve built React frontend
+// Serve built React frontend + SEO (robots.txt & sitemap.xml)
+app.get("/robots.txt", (req, res) => {
+  const origin = `${req.protocol}://${req.get("host")}`;
+  res.type("text/plain").send(`User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${origin}/sitemap.xml\n`);
+});
+
+app.get("/sitemap.xml", async (req, res) => {
+  const origin = `${req.protocol}://${req.get("host")}`;
+  const today = new Date().toISOString().slice(0, 10);
+  const looks = await SavedLook.find({ isPublic: true }).select("shareCode updatedAt").limit(100).lean().catch(() => []);
+  const urls = [
+    { loc: `${origin}/`, priority: "1.0" },
+    { loc: `${origin}/privacy`, priority: "0.4" },
+    { loc: `${origin}/terms`, priority: "0.4" },
+    ...looks.map((l) => ({
+      loc: `${origin}/look/${l.shareCode}`,
+      priority: "0.7"
+    }))
+  ];
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
+    .map((u) => `  <url><loc>${u.loc}</loc><lastmod>${today}</lastmod><priority>${u.priority}</priority></url>`)
+    .join("\n")}\n</urlset>`;
+  res.type("application/xml").send(xml);
+});
+
 const CLIENT_DIST = path.join(__dirname, "..", "client", "dist");
 if (fs.existsSync(CLIENT_DIST)) {
   app.use(express.static(CLIENT_DIST));

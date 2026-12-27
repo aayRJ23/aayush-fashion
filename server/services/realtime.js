@@ -39,8 +39,17 @@ function initSocketIO(httpServer, { verifyToken } = {}) {
     ioInstance.emit("presence:count", { online, sseClients: sseClients.size });
   };
 
+  const emitProductViewers = (productId) => {
+    if (!ioInstance || !productId) return;
+    const room = ioInstance.sockets.adapter.rooms.get(`product:${productId}`);
+    const count = room ? room.size : 0;
+    ioInstance.to(`product:${productId}`).emit("product:viewers", { productId, count });
+    ioInstance.to("global").emit("product:viewers_summary", { productId, count });
+  };
+
   ioInstance.on("connection", (socket) => {
     socket.join("global");
+    socket.watchedProducts = new Set();
     if (socket.user?.id) socket.join(`user:${socket.user.id}`);
     if (socket.user?.role === "admin") socket.join("admin");
 
@@ -58,12 +67,82 @@ function initSocketIO(httpServer, { verifyToken } = {}) {
       if (clean) socket.leave(`order:${clean}`);
     });
 
+    socket.on("product:join", (productId) => {
+      const pid = String(productId || "").trim().slice(0, 40);
+      if (!pid) return;
+      socket.join(`product:${pid}`);
+      socket.watchedProducts.add(pid);
+      emitProductViewers(pid);
+    });
+
+    socket.on("product:leave", (productId) => {
+      const pid = String(productId || "").trim().slice(0, 40);
+      if (!pid) return;
+      socket.leave(`product:${pid}`);
+      socket.watchedProducts.delete(pid);
+      emitProductViewers(pid);
+    });
+
+    socket.on("support:join", (conversationId) => {
+      const cid = String(conversationId || "").trim().slice(0, 80);
+      if (!cid) return;
+      socket.join(`support:${cid}`);
+    });
+
+    socket.on("support:leave", (conversationId) => {
+      const cid = String(conversationId || "").trim().slice(0, 80);
+      if (!cid) return;
+      socket.leave(`support:${cid}`);
+    });
+
+    socket.on("support:typing", ({ conversationId, isTyping, senderName, senderRole }) => {
+      const cid = String(conversationId || "").trim().slice(0, 80);
+      if (!cid) return;
+      socket.to(`support:${cid}`).emit("support:typing", {
+        conversationId: cid,
+        isTyping: Boolean(isTyping),
+        senderName: String(senderName || "Concierge").slice(0, 40),
+        senderRole: senderRole === "admin" ? "admin" : "customer"
+      });
+      if (senderRole !== "admin") {
+        ioInstance.to("admin").emit("support:typing", {
+          conversationId: cid,
+          isTyping: Boolean(isTyping),
+          senderName: String(senderName || "Customer").slice(0, 40),
+          senderRole: "customer"
+        });
+      }
+    });
+
     socket.on("disconnect", () => {
-      setTimeout(emitPresence, 150);
+      const watched = Array.from(socket.watchedProducts || []);
+      setTimeout(() => {
+        emitPresence();
+        for (const pid of watched) emitProductViewers(pid);
+      }, 150);
     });
   });
 
   return ioInstance;
+}
+
+function getRealtimeRoomStats() {
+  if (!ioInstance) return { sockets: 0, sseClients: sseClients.size, rooms: 0, activeProducts: [] };
+  const rooms = ioInstance.sockets.adapter.rooms;
+  const activeProducts = [];
+  let customRooms = 0;
+  for (const [name, members] of rooms.entries()) {
+    if (name.includes(":")) customRooms += 1;
+    if (name.startsWith("product:") && members.size > 0) {
+      activeProducts.push({ productId: name.slice(8), viewers: members.size });
+    }
+  }
+  return {
+    sockets: ioInstance.engine?.clientsCount || 0,
+    sseClients: sseClients.size,
+    rooms: customRooms,
+    activeProducts: activeProducts.sort((a, b) => b.viewers - a.viewers).slice(0, 10)
+  };
 }
 
 function getIO() {
@@ -223,19 +302,48 @@ function broadcastNotificationSync(userId, event, payload = {}) {
   }
 }
 
+function broadcastFlashSale(sale) {
+  if (ioInstance) {
+    ioInstance.to("global").emit("flash_sale:updated", { sale: sale || null });
+  }
+}
+
+function broadcastSupportMessage(conversationId, message) {
+  if (!ioInstance || !message) return;
+  ioInstance.to(`support:${conversationId}`).emit("support:message", { conversationId, message });
+  ioInstance.to("admin").emit("support:message", { conversationId, message });
+}
+
+function broadcastSupportRead(conversationId, readerRole) {
+  if (!ioInstance) return;
+  ioInstance.to(`support:${conversationId}`).emit("support:read", { conversationId, readerRole });
+  ioInstance.to("admin").emit("support:read", { conversationId, readerRole });
+}
+
+function broadcastReviewHelpful(reviewId, helpfulCount, helpfulVotes) {
+  if (ioInstance) {
+    ioInstance.to("global").emit("review:helpful", { reviewId, helpfulCount, helpfulVotes });
+  }
+}
+
 module.exports = {
   initSocketIO,
   getIO,
   getOnlineCount,
   getSSEClientCount,
+  getRealtimeRoomStats,
   registerSSE,
   broadcastOrderEvent,
   broadcastAdminAlert,
   broadcastCatalogChanged,
   broadcastStockUpdate,
   broadcastReviewCreated,
+  broadcastReviewHelpful,
   broadcastPromosChanged,
   broadcastToUser,
   broadcastNotification,
-  broadcastNotificationSync
+  broadcastNotificationSync,
+  broadcastFlashSale,
+  broadcastSupportMessage,
+  broadcastSupportRead
 };

@@ -20,6 +20,40 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
   const [returnType, setReturnType] = useState("return");
   const [returnReason, setReturnReason] = useState("");
   const [busyId, setBusyId] = useState(null);
+  const [smartSwap, setSmartSwap] = useState(null);
+
+  const openSmartExchange = async (ord) => {
+    setBusyId(ord.id);
+    try {
+      const info = await apiRequest(`/api/orders/${ord.id}/smart-exchange`, {
+        method: "POST",
+        body: {}
+      });
+      setSmartSwap({ orderId: ord.id, orderCode: ord.orderCode, ...info });
+    } catch (err) {
+      showToast?.(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmSmartExchange = async (targetSize) => {
+    if (!smartSwap) return;
+    setBusyId(smartSwap.orderId);
+    try {
+      const res = await apiRequest(`/api/orders/${smartSwap.orderId}/smart-exchange`, {
+        method: "POST",
+        body: { targetSize }
+      });
+      setOrders((prev) => prev.map((o) => (o.id === smartSwap.orderId ? res.order : o)));
+      setSmartSwap(null);
+      showToast?.(res.message || "Smart size exchange submitted!");
+    } catch (err) {
+      showToast?.(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const cancelOrder = async (ord) => {
     setBusyId(ord.id);
@@ -273,25 +307,70 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
                       </button>
                     )}
                     {ord.status === "Delivered" && !ord.returnRequest?.status && (
-                      <button
-                        className="btn btn-outline btn-sm"
-                        onClick={() => {
-                          setReturnTargetId(returnTargetId === ord.id ? null : ord.id);
-                          setReturnType("return");
-                          setReturnReason("");
-                        }}
-                      >
-                        Return / Exchange
-                      </button>
+                      <>
+                        <button
+                          className="btn btn-outline btn-sm"
+                          disabled={busyId === ord.id}
+                          onClick={() => openSmartExchange(ord)}
+                        >
+                          1-Click Size Swap
+                        </button>
+                        <button
+                          className="btn btn-outline btn-sm"
+                          onClick={() => {
+                            setReturnTargetId(returnTargetId === ord.id ? null : ord.id);
+                            setReturnType("return");
+                            setReturnReason("");
+                          }}
+                        >
+                          Return / Exchange
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
 
-                {(ord.pointsEarned > 0 || ord.pointsRedeemed > 0) && (
+                {smartSwap?.orderId === ord.id && (
+                  <div className="ai-subpanel" style={{ marginBottom: "0.8rem" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong style={{ fontSize: "0.84rem" }}>
+                        1-Click Size Exchange &mdash; Currently {smartSwap.currentSize}
+                      </strong>
+                      <button type="button" className="btn-text" onClick={() => setSmartSwap(null)}>Close</button>
+                    </div>
+                    <p className="ai-sub-note">Pick an in-stock size for {smartSwap.productName}:</p>
+                    <div className="size-pills">
+                      {(smartSwap.alternatives || []).map((alt) => (
+                        <button
+                          key={alt.size}
+                          type="button"
+                          disabled={alt.stock <= 0 || busyId === ord.id}
+                          className={`size-pill ${alt.stock <= 0 ? "oos" : ""}`}
+                          onClick={() => confirmSmartExchange(alt.size)}
+                        >
+                          {alt.size} ({alt.stock > 0 ? `${alt.stock} left` : "OOS"})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {ord.giftWrap && (
+                  <p style={{ fontSize: "0.74rem", color: "var(--accent)", margin: "0.25rem 0" }}>
+                    Gift Wrapped (+₹{ord.giftWrapFee || 99}){ord.giftNote ? ` · Note: "${ord.giftNote}"` : ""}
+                  </p>
+                )}
+
+                {(ord.pointsEarned > 0 || ord.pointsRedeemed > 0 || ord.giftCardDiscount > 0 || ord.flashDiscount > 0) && (
                   <p style={{ fontSize: "0.75rem", color: "var(--accent)", margin: "0.35rem 0 0.5rem" }}>
-                    {ord.pointsEarned > 0 ? `+${ord.pointsEarned} reward pts earned` : ""}
-                    {ord.pointsEarned > 0 && ord.pointsRedeemed > 0 ? " · " : ""}
-                    {ord.pointsRedeemed > 0 ? `${ord.pointsRedeemed} pts redeemed` : ""}
+                    {[
+                      ord.flashDiscount > 0 ? `Flash Drop -${formatINR(ord.flashDiscount)}` : "",
+                      ord.giftCardDiscount > 0 ? `Gift Card -${formatINR(ord.giftCardDiscount)}` : "",
+                      ord.pointsEarned > 0 ? `+${ord.pointsEarned} reward pts earned` : "",
+                      ord.pointsRedeemed > 0 ? `${ord.pointsRedeemed} pts redeemed` : ""
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                 )}
 

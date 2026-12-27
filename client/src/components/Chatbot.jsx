@@ -4,7 +4,7 @@ import { MessageCircle, X, RotateCcw, Send, Sparkles, ChevronRight, Mic, MicOff 
 import { apiRequest, formatINR } from "../api";
 import useVoiceInput from "../hooks/useVoiceInput";
 
-export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onNavigate, onAddBundle }) {
+export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onNavigate, onAddBundle, onOpenLiveSupport }) {
   const [open, setOpen] = useState(false);
   const [teaser, setTeaser] = useState(false);
   const [input, setInput] = useState("");
@@ -188,7 +188,21 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
               </div>
             </div>
 
-            <div className="chatbot-demo-strip">Personal Styling &bull; Outfit Bundles &bull; Order Concierge</div>
+            <div className="chatbot-demo-strip" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+              <span>Personal Styling &bull; Outfit Bundles</span>
+              {onOpenLiveSupport && (
+                <button
+                  type="button"
+                  className="chatbot-live-esc"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenLiveSupport();
+                  }}
+                >
+                  Live Concierge &rarr;
+                </button>
+              )}
+            </div>
 
             <div className="chatbot-messages">
               {messages.map((m) => (

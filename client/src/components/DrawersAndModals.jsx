@@ -19,6 +19,8 @@ import { apiRequest, formatINR, setToken } from "../api";
 import RazorpayTestModal from "./RazorpayTestModal";
 import { InvoiceModal } from "./AIFeatures";
 import Spinner from "./Spinner";
+import PincodeChecker from "./PincodeChecker";
+import { getSocket } from "../socket";
 
 function loadRazorpayScript() {
   return new Promise((resolve) => {
@@ -50,6 +52,7 @@ export function CartDrawer({
   promoCode,
   onApplyPromo,
   promoRateOverride,
+  flashSale = null,
   onCheckout
 }) {
   const [promoInput, setPromoInput] = useState(promoCode || "");
@@ -65,14 +68,17 @@ export function CartDrawer({
   }, [promoCode]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
+  const flashRate = flashSale?.discountPercent ? flashSale.discountPercent / 100 : 0;
+  const flashDiscount = flashRate > 0 ? Math.round(subtotal * flashRate) : 0;
+  const afterFlash = Math.max(0, subtotal - flashDiscount);
   const distinctCats = new Set(cart.map((i) => i.product.category).filter(Boolean)).size;
   const bundleEligible = distinctCats >= 3;
   const promoRateVal = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
   const useBundle = bundleEligible && 0.1 > promoRateVal;
   const rate = useBundle ? 0.1 : promoRateVal;
   const discountLabel = useBundle ? "Complete Look (10% Off)" : `Promo (${promoCode})`;
-  const discount = Math.round(subtotal * rate);
-  const after = Math.max(0, subtotal - discount);
+  const discount = Math.round(afterFlash * rate);
+  const after = Math.max(0, afterFlash - discount);
   const shipping = subtotal === 0 || after >= FREE_SHIPPING ? 0 : 149;
   const total = after + shipping;
   const count = cart.reduce((s, i) => s + i.qty, 0);
@@ -198,6 +204,12 @@ export function CartDrawer({
                     <span>Subtotal</span>
                     <span>{formatINR(subtotal)}</span>
                   </div>
+                  {flashDiscount > 0 && (
+                    <div className="total-row discount-row">
+                      <span>Flash Drop ({flashSale.discountPercent}% Off)</span>
+                      <span>-{formatINR(flashDiscount)}</span>
+                    </div>
+                  )}
                   {discount > 0 && (
                     <div className="total-row discount-row">
                       <span>{discountLabel}</span>
@@ -212,6 +224,9 @@ export function CartDrawer({
                     <span>Total</span>
                     <span>{formatINR(total)}</span>
                   </div>
+                </div>
+                <div style={{ margin: "0.6rem 0" }}>
+                  <PincodeChecker compact />
                 </div>
                 <button className="btn btn-primary btn-block" onClick={onCheckout}>
                   Proceed to Checkout
@@ -318,6 +333,51 @@ export function QuickViewModal({
   const [alertEmail, setAlertEmail] = useState(user?.email || "");
   const [alertTarget, setAlertTarget] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
+  const [viewerCount, setViewerCount] = useState(0);
+  const [lookSavedMsg, setLookSavedMsg] = useState("");
+
+  useEffect(() => {
+    if (!product?.id) return;
+    const socket = getSocket();
+    socket.emit("product:join", product.id);
+    const onViewers = ({ productId, count }) => {
+      if (productId === product.id) setViewerCount(count || 0);
+    };
+    socket.on("product:viewers", onViewers);
+    return () => {
+      socket.emit("product:leave", product.id);
+      socket.off("product:viewers", onViewers);
+      setViewerCount(0);
+    };
+  }, [product?.id]);
+
+  const sizeStockMap = product?.sizeStock || null;
+  const getStockForSize = (s) => {
+    if (sizeStockMap && sizeStockMap[s] !== undefined) return Math.max(0, Number(sizeStockMap[s]) || 0);
+    return product?.stock ?? 10;
+  };
+  const selectedSizeStock = product ? getStockForSize(size) : 0;
+
+  const saveLookToCloset = async () => {
+    if (!user && onRequireAuth) {
+      onRequireAuth("Please sign in to save outfits to My Looks.");
+      return;
+    }
+    if (!outfit?.items?.length) return;
+    try {
+      const res = await apiRequest("/api/looks", {
+        method: "POST",
+        body: {
+          title: outfit.title || `${product.name} Look`,
+          note: outfit.stylingNote || "",
+          productIds: outfit.items.map((x) => x.id)
+        }
+      });
+      setLookSavedMsg(`Saved! Share code: ${res.look.shareCode}`);
+    } catch (err) {
+      setLookSavedMsg(err.message);
+    }
+  };
 
   useEffect(() => {
     setSize(product?.sizes?.[0] || "One Size");
@@ -423,6 +483,11 @@ export function QuickViewModal({
                     <Star size={14} fill="#d49b35" color="#d49b35" />
                     <strong>{Number(product.rating).toFixed(1)}</strong>
                     <span>({product.reviews} reviews) &middot; Stock: {product.stock}</span>
+                    {viewerCount > 0 && (
+                      <span className="live-viewer-pill">
+                        <span className="live-dot" /> {viewerCount} viewing now
+                      </span>
+                    )}
                   </div>
                   <div className="qv-price-row">
                     <span className="price-current">{formatINR(product.price)}</span>
@@ -450,16 +515,27 @@ export function QuickViewModal({
                       </button>
                     </div>
                     <div className="size-pills" style={{ marginTop: "0.45rem" }}>
-                      {(product.sizes || ["One Size"]).map((s) => (
-                        <button
-                          key={s}
-                          className={`size-pill ${size === s ? "active" : ""}`}
-                          onClick={() => setSize(s)}
-                        >
-                          {s}
-                        </button>
-                      ))}
+                      {(product.sizes || ["One Size"]).map((s) => {
+                        const szStock = getStockForSize(s);
+                        const soldOut = szStock <= 0;
+                        return (
+                          <button
+                            key={s}
+                            className={`size-pill ${size === s ? "active" : ""} ${soldOut ? "oos" : ""}`}
+                            onClick={() => setSize(s)}
+                            title={soldOut ? `${s} — Sold Out` : `${szStock} left in ${s}`}
+                          >
+                            {s}
+                            {soldOut && <small className="sz-oos-tag">0</small>}
+                          </button>
+                        );
+                      })}
                     </div>
+                    {selectedSizeStock <= 0 ? (
+                      <p className="sz-stock-warn">Size {size} is sold out — tap &ldquo;Notify Restock&rdquo; below.</p>
+                    ) : selectedSizeStock <= 4 ? (
+                      <p className="sz-stock-warn low">Only {selectedSizeStock} left in size {size} — selling fast!</p>
+                    ) : null}
 
                     {showSizeAI && (
                       <div className="ai-subpanel">
@@ -516,14 +592,14 @@ export function QuickViewModal({
                   <div className="qv-actions">
                     <button
                       className="btn btn-primary"
-                      disabled={(product.stock ?? 1) <= 0}
+                      disabled={selectedSizeStock <= 0}
                       onClick={() => {
                         onAddToCart(product, size, 1);
                         onClose();
                       }}
                     >
-                      {(product.stock ?? 1) <= 0
-                        ? "Out of Stock"
+                      {selectedSizeStock <= 0
+                        ? `Size ${size} Out of Stock`
                         : `Add to Bag — ${formatINR(product.price)}`}
                     </button>
                     <button
@@ -533,6 +609,9 @@ export function QuickViewModal({
                     >
                       <Heart size={18} fill={wishlisted ? "currentColor" : "none"} />
                     </button>
+                  </div>
+                  <div style={{ marginTop: "0.75rem" }}>
+                    <PincodeChecker compact />
                   </div>
 
                   <div className="qv-ai-extras">
@@ -571,17 +650,24 @@ export function QuickViewModal({
                         ))}
                       </div>
                       {onAddBundle && (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm btn-block"
-                          onClick={() => {
-                            onAddBundle(outfit.items.map((x) => x.id));
-                            onClose();
-                          }}
-                        >
-                          Add Full Look &mdash; {formatINR(outfit.bundleTotal)} (Save {outfit.bundleDiscountPercent}%)
-                        </button>
+                        <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            style={{ flex: 1 }}
+                            onClick={() => {
+                              onAddBundle(outfit.items.map((x) => x.id));
+                              onClose();
+                            }}
+                          >
+                            Add Full Look &mdash; {formatINR(outfit.bundleTotal)}
+                          </button>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={saveLookToCloset}>
+                            Save Look
+                          </button>
+                        </div>
                       )}
+                      {lookSavedMsg && <p className="ai-sub-note" style={{ color: "var(--success)" }}>{lookSavedMsg}</p>}
                     </div>
                   )}
 
@@ -1042,6 +1128,7 @@ export function CheckoutModal({
   cart,
   promoCode,
   promoRateOverride,
+  flashSale = null,
   user,
   onOrderCreated,
   onViewOrders
@@ -1061,6 +1148,11 @@ export function CheckoutModal({
   const [idemKey, setIdemKey] = useState("");
   const [usePoints, setUsePoints] = useState(false);
   const [selectedAddrId, setSelectedAddrId] = useState("");
+  const [giftWrap, setGiftWrap] = useState(false);
+  const [giftNote, setGiftNote] = useState("");
+  const [giftCardInput, setGiftCardInput] = useState("");
+  const [giftCardApplied, setGiftCardApplied] = useState(null);
+  const [giftCardMsg, setGiftCardMsg] = useState("");
   const wasOpenRef = React.useRef(false);
 
   useEffect(() => {
@@ -1073,6 +1165,11 @@ export function CheckoutModal({
     setInvoiceOpen(false);
     setError("");
     setUsePoints(false);
+    setGiftWrap(false);
+    setGiftNote("");
+    setGiftCardInput("");
+    setGiftCardApplied(null);
+    setGiftCardMsg("");
     setSandboxSession(null);
     setIdemKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     if (user) {
@@ -1101,20 +1198,43 @@ export function CheckoutModal({
   }, [open, user]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
+  const flashRate = flashSale?.discountPercent ? flashSale.discountPercent / 100 : 0;
+  const flashDiscount = flashRate > 0 ? Math.round(subtotal * flashRate) : 0;
+  const afterFlash = Math.max(0, subtotal - flashDiscount);
   const distinctCats = new Set(cart.map((i) => i.product.category).filter(Boolean)).size;
   const bundleEligible = distinctCats >= 3;
   const promoRateVal = promoRateOverride ?? (PROMO_RATES[promoCode] || 0);
   const useBundle = bundleEligible && 0.1 > promoRateVal;
   const rate = useBundle ? 0.1 : promoRateVal;
   const discountLabel = useBundle ? "Complete Look (10% Off)" : `Promo (${promoCode})`;
-  const discount = Math.round(subtotal * rate);
-  const afterDiscount = Math.max(0, subtotal - discount);
+  const discount = Math.round(afterFlash * rate);
+  const afterDiscount = Math.max(0, afterFlash - discount);
   const maxRedeemablePts = user ? Math.min(user.rewardsPoints || 0, Math.floor(afterDiscount * 0.25)) : 0;
   const pointsApplied = usePoints ? maxRedeemablePts : 0;
   const after = Math.max(0, afterDiscount - pointsApplied);
   const shipping = subtotal === 0 || after >= FREE_SHIPPING ? 0 : 149;
   const codFee = subtotal > 0 && method === "cod" ? 10 : 0;
-  const total = after + shipping + codFee;
+  const giftWrapFee = subtotal > 0 && giftWrap ? 99 : 0;
+  const preGc = after + shipping + codFee + giftWrapFee;
+  const giftCardDiscount = giftCardApplied ? Math.min(preGc, giftCardApplied.balance) : 0;
+  const total = Math.max(0, preGc - giftCardDiscount);
+
+  const applyGiftCard = async () => {
+    const code = giftCardInput.trim().toUpperCase();
+    setGiftCardMsg("");
+    if (!code) {
+      setGiftCardApplied(null);
+      return;
+    }
+    try {
+      const res = await apiRequest(`/api/gift-cards/validate/${encodeURIComponent(code)}`);
+      setGiftCardApplied(res);
+      setGiftCardMsg(`Applied ${res.code} — Balance ${formatINR(res.balance)}`);
+    } catch (err) {
+      setGiftCardApplied(null);
+      setGiftCardMsg(err.message);
+    }
+  };
 
   const placeCodOrder = async () => {
     const data = await apiRequest("/api/orders", {
@@ -1125,7 +1245,10 @@ export function CheckoutModal({
         customer: { name, email, phone, city, address },
         paymentMethod: "cod",
         promoCode,
-        redeemPoints: pointsApplied
+        redeemPoints: pointsApplied,
+        giftWrap,
+        giftNote,
+        giftCardCode: giftCardApplied?.code || undefined
       }
     });
     setConfirmed(data.order);
@@ -1220,7 +1343,10 @@ export function CheckoutModal({
           items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
           customer: { name, email, phone, city, address },
           promoCode,
-          redeemPoints: pointsApplied
+          redeemPoints: pointsApplied,
+          giftWrap,
+          giftNote,
+          giftCardCode: giftCardApplied?.code || undefined
         }
       });
 
@@ -1419,11 +1545,49 @@ export function CheckoutModal({
                         </button>
                       </div>
 
+                      <div className="checkout-gift-box">
+                        <label className="rewards-redeem-toggle">
+                          <input type="checkbox" checked={giftWrap} onChange={(e) => setGiftWrap(e.target.checked)} />
+                          <span>Add Luxury Signature Gift Wrapping (+&#8377;99)</span>
+                        </label>
+                        {giftWrap && (
+                          <input
+                            type="text"
+                            maxLength={180}
+                            value={giftNote}
+                            onChange={(e) => setGiftNote(e.target.value)}
+                            placeholder="Write a personal gift card message (optional)..."
+                            className="gift-note-input"
+                          />
+                        )}
+                        <div className="promo-row" style={{ marginTop: "0.45rem" }}>
+                          <input
+                            value={giftCardInput}
+                            onChange={(e) => setGiftCardInput(e.target.value.toUpperCase())}
+                            placeholder="Gift card code (AF-GIFT-...)"
+                          />
+                          <button type="button" className="btn btn-outline btn-sm" onClick={applyGiftCard}>
+                            Apply
+                          </button>
+                        </div>
+                        {giftCardMsg && (
+                          <p style={{ fontSize: "0.74rem", color: giftCardApplied ? "var(--success)" : "var(--danger)", marginTop: "0.2rem" }}>
+                            {giftCardMsg}
+                          </p>
+                        )}
+                      </div>
+
                       <div className="checkout-summary">
                         <div className="total-row">
                           <span>Subtotal</span>
                           <span>{formatINR(subtotal)}</span>
                         </div>
+                        {flashDiscount > 0 && (
+                          <div className="total-row discount-row">
+                            <span>Flash Drop ({flashSale.discountPercent}% Off)</span>
+                            <span>-{formatINR(flashDiscount)}</span>
+                          </div>
+                        )}
                         {discount > 0 && (
                           <div className="total-row discount-row">
                             <span>{discountLabel}</span>
@@ -1446,6 +1610,18 @@ export function CheckoutModal({
                           <div className="total-row discount-row">
                             <span>Rewards Redeemed</span>
                             <span>-{formatINR(pointsApplied)}</span>
+                          </div>
+                        )}
+                        {giftWrapFee > 0 && (
+                          <div className="total-row">
+                            <span>Luxury Gift Wrap</span>
+                            <span>{formatINR(giftWrapFee)}</span>
+                          </div>
+                        )}
+                        {giftCardDiscount > 0 && (
+                          <div className="total-row discount-row">
+                            <span>Gift Card ({giftCardApplied?.code})</span>
+                            <span>-{formatINR(giftCardDiscount)}</span>
                           </div>
                         )}
                         <div className="total-row">

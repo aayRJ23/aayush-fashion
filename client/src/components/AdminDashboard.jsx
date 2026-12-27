@@ -24,11 +24,21 @@ import {
   Sparkles,
   Bell,
   History,
-  ShoppingCart
+  ShoppingCart,
+  Zap,
+  Gift,
+  Headphones,
+  Activity
 } from "lucide-react";
 import { apiRequest, formatINR, getToken } from "../api";
 import { getSocket } from "../socket";
 import Spinner from "./Spinner";
+import {
+  AdminFlashSalesPanel,
+  AdminGiftCardsPanel,
+  AdminLiveSupportPanel,
+  AdminSystemHealthPanel
+} from "./AdminExtras";
 
 const ORDER_STATUSES = ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"];
 const CATEGORIES = ["Men", "Women", "Kids", "Footwear", "Accessories"];
@@ -62,7 +72,11 @@ const NAV_ITEMS = [
   { id: "newsletter", label: "Subscribers", icon: Mail },
   { id: "promos", label: "Promo Codes", icon: Tag },
   { id: "carts", label: "Abandoned Carts", icon: ShoppingCart },
-  { id: "audit", label: "Audit Log", icon: History }
+  { id: "audit", label: "Audit Log", icon: History },
+  { id: "flash", label: "Flash Drops", icon: Zap },
+  { id: "giftcards", label: "Gift Cards", icon: Gift },
+  { id: "support", label: "Live Support", icon: Headphones },
+  { id: "health", label: "System Health", icon: Activity }
 ];
 
 function downloadCSV(filename, rows) {
@@ -1363,6 +1377,27 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
       </AnimatePresence>
 
       {/* Add / Edit Product Modal */}
+      {section === "flash" && (
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+          <AdminFlashSalesPanel showToast={showToast} />
+        </motion.div>
+      )}
+      {section === "giftcards" && (
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+          <AdminGiftCardsPanel showToast={showToast} />
+        </motion.div>
+      )}
+      {section === "support" && (
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+          <AdminLiveSupportPanel adminUser={user} showToast={showToast} />
+        </motion.div>
+      )}
+      {section === "health" && (
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+          <AdminSystemHealthPanel />
+        </motion.div>
+      )}
+
       <AnimatePresence>
         {prodModalOpen && (
           <>

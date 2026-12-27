@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const mongoose = require("mongoose");
 const { User, Product, Order, Review, PromoCode } = require("../models");
 const { PRODUCTS, CUSTOMER_REVIEWS } = require("../seed/catalog");
+const { buildDefaultSizeStock, sumSizeStock } = require("../services/pricing");
 
 const JWT_SECRET =
   process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 24
@@ -61,6 +62,12 @@ function verifyToken(token) {
 function serializeProduct(doc) {
   if (!doc) return null;
   const p = doc.toObject ? doc.toObject() : doc;
+  const sizes = Array.isArray(p.sizes) && p.sizes.length ? p.sizes : ["One Size"];
+  const hasSizeStock = p.sizeStock && typeof p.sizeStock === "object" && Object.keys(p.sizeStock).length > 0;
+  const sizeStock = hasSizeStock
+    ? Object.fromEntries(sizes.map((s) => [s, Math.max(0, Math.floor(Number(p.sizeStock[s]) || 0))]))
+    : buildDefaultSizeStock(sizes, p.stock ?? 25);
+  const stock = hasSizeStock ? sumSizeStock(sizeStock) : (p.stock ?? 25);
   return {
     id: p.code,
     name: p.name,
@@ -74,11 +81,12 @@ function serializeProduct(doc) {
     badge: p.badge || null,
     isNew: Boolean(p.isNewArrival),
     isOffer: Boolean(p.isOffer),
-    sizes: p.sizes || ["One Size"],
+    sizes,
+    sizeStock,
     color: p.color,
     colorHex: p.colorHex,
     description: p.description,
-    stock: p.stock ?? 25
+    stock
   };
 }
 
@@ -106,6 +114,13 @@ function serializeOrder(doc) {
     pointsEarned: o.pointsEarned || 0,
     shippingFee: o.shippingFee,
     codFee: o.codFee || 0,
+    giftWrap: Boolean(o.giftWrap),
+    giftWrapFee: o.giftWrapFee || 0,
+    giftNote: o.giftNote || "",
+    giftCardCode: o.giftCardCode || null,
+    giftCardDiscount: o.giftCardDiscount || 0,
+    flashDiscount: o.flashDiscount || 0,
+    flashSaleTitle: o.flashSaleTitle || null,
     total: o.total,
     status: o.status,
     cancelledAt: o.cancelledAt ? new Date(o.cancelledAt).toLocaleString("en-IN") : null,
@@ -131,6 +146,7 @@ function serializeOrder(doc) {
 
 function serializeReview(doc) {
   const r = doc.toObject ? doc.toObject() : doc;
+  const votes = Array.isArray(r.helpfulVotes) ? r.helpfulVotes : [];
   return {
     id: String(r._id),
     name: r.name,
@@ -139,6 +155,9 @@ function serializeReview(doc) {
     rating: r.rating,
     quote: r.quote,
     verifiedPurchase: Boolean(r.verifiedPurchase),
+    photoData: r.photoData || null,
+    helpfulCount: votes.length,
+    helpfulVotes: votes,
     createdAt: r.createdAt
   };
 }

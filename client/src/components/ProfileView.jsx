@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { apiRequest, formatINR } from "../api";
 import Spinner from "./Spinner";
+import { ProfileLooksCard, ProfileGiftCardsCard, ProfileSessionsCard } from "./ProfileExtras";
 
 const FIT_OPTIONS = [
   { value: "slim", label: "Slim Fit" },
@@ -598,6 +599,10 @@ export default function ProfileView({
                   </button>
                 </div>
               </form>
+
+              <ProfileLooksCard showToast={showToast} />
+              <ProfileGiftCardsCard user={user} showToast={showToast} />
+              <ProfileSessionsCard showToast={showToast} />
 
               <div className="profile-card" style={{ padding: "1.1rem 1.4rem" }}>
                 <button

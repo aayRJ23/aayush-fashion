@@ -97,7 +97,8 @@ const productSchema = new mongoose.Schema(
     color: { type: String, default: "Classic" },
     colorHex: { type: String, default: "#161412" },
     description: { type: String, default: "" },
-    stock: { type: Number, default: 25, min: 0 }
+    stock: { type: Number, default: 25, min: 0 },
+    sizeStock: { type: mongoose.Schema.Types.Mixed, default: null }
   },
   { timestamps: true }
 );
@@ -146,6 +147,13 @@ const orderSchema = new mongoose.Schema(
     pointsEarned: { type: Number, default: 0 },
     shippingFee: { type: Number, default: 0 },
     codFee: { type: Number, default: 0 },
+    giftWrap: { type: Boolean, default: false },
+    giftWrapFee: { type: Number, default: 0 },
+    giftNote: { type: String, default: "" },
+    giftCardCode: { type: String, default: null },
+    giftCardDiscount: { type: Number, default: 0 },
+    flashDiscount: { type: Number, default: 0 },
+    flashSaleTitle: { type: String, default: null },
     total: { type: Number, required: true },
     status: {
       type: String,
@@ -175,7 +183,9 @@ const reviewSchema = new mongoose.Schema(
     productName: { type: String, default: "Aayush Collection" },
     rating: { type: Number, required: true, min: 1, max: 5 },
     quote: { type: String, required: true },
-    verifiedPurchase: { type: Boolean, default: false }
+    verifiedPurchase: { type: Boolean, default: false },
+    photoData: { type: String, default: null },
+    helpfulVotes: { type: [String], default: [] }
   },
   { timestamps: true }
 );
@@ -277,6 +287,76 @@ const notificationSchema = new mongoose.Schema(
 );
 notificationSchema.index({ createdAt: -1 });
 
+const flashSaleSchema = new mongoose.Schema(
+  {
+    title: { type: String, required: true, trim: true, maxlength: 90 },
+    discountPercent: { type: Number, required: true, min: 5, max: 60 },
+    category: { type: String, default: "All" },
+    startsAt: { type: Date, default: Date.now },
+    endsAt: { type: Date, required: true },
+    active: { type: Boolean, default: true }
+  },
+  { timestamps: true }
+);
+
+const giftCardSchema = new mongoose.Schema(
+  {
+    code: { type: String, required: true, unique: true, uppercase: true, trim: true, index: true },
+    initialValue: { type: Number, required: true, min: 100 },
+    balance: { type: Number, required: true, min: 0 },
+    purchasedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    recipientEmail: { type: String, default: "", lowercase: true, trim: true },
+    message: { type: String, default: "", maxlength: 180 },
+    active: { type: Boolean, default: true },
+    expiresAt: { type: Date, default: () => new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) }
+  },
+  { timestamps: true }
+);
+
+const savedLookSchema = new mongoose.Schema(
+  {
+    shareCode: { type: String, required: true, unique: true, uppercase: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    authorName: { type: String, default: "Aayush Member" },
+    title: { type: String, required: true, trim: true, maxlength: 80 },
+    note: { type: String, default: "", maxlength: 220 },
+    productIds: { type: [String], default: [] },
+    views: { type: Number, default: 0 },
+    isPublic: { type: Boolean, default: true }
+  },
+  { timestamps: true }
+);
+
+const supportMessageSchema = new mongoose.Schema(
+  {
+    conversationId: { type: String, required: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    customerName: { type: String, default: "Guest Shopper" },
+    customerEmail: { type: String, default: "" },
+    senderRole: { type: String, enum: ["customer", "admin"], required: true },
+    senderName: { type: String, default: "Concierge" },
+    text: { type: String, required: true, trim: true, maxlength: 1200 },
+    orderCode: { type: String, default: null },
+    readByAdmin: { type: Boolean, default: false },
+    readByCustomer: { type: Boolean, default: false },
+    createdAt: { type: Date, default: Date.now, expires: 60 * 60 * 24 * 60 }
+  },
+  { versionKey: false }
+);
+
+const userSessionSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    jti: { type: String, required: true, unique: true, index: true },
+    deviceLabel: { type: String, default: "Web Browser" },
+    ip: { type: String, default: "" },
+    revoked: { type: Boolean, default: false },
+    lastActiveAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date, required: true, expires: 0 }
+  },
+  { timestamps: true }
+);
+
 module.exports = {
   User: mongoose.model("User", userSchema),
   Product: mongoose.model("Product", productSchema),
@@ -288,5 +368,10 @@ module.exports = {
   IdempotencyKey: mongoose.model("IdempotencyKey", idempotencySchema),
   OtpCode: mongoose.model("OtpCode", otpSchema),
   AdminAuditLog: mongoose.model("AdminAuditLog", auditLogSchema),
-  Notification: mongoose.model("Notification", notificationSchema)
+  Notification: mongoose.model("Notification", notificationSchema),
+  FlashSale: mongoose.model("FlashSale", flashSaleSchema),
+  GiftCard: mongoose.model("GiftCard", giftCardSchema),
+  SavedLook: mongoose.model("SavedLook", savedLookSchema),
+  SupportMessage: mongoose.model("SupportMessage", supportMessageSchema),
+  UserSession: mongoose.model("UserSession", userSessionSchema)
 };
