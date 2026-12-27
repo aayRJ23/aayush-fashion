@@ -352,7 +352,7 @@ function analyzeReviewSentiment(reviews = [], productName = null) {
 // =============================================================
 // GEMINI REST HELPER (ZERO SDK DEPENDENCY)
 // =============================================================
-async function callGemini(payload, timeoutMs = 22_000) {
+async function callGemini(payload, timeoutMs = 9_500) {
   const key = GEMINI_API_KEY();
   if (!key) return null;
 
@@ -361,10 +361,10 @@ async function callGemini(payload, timeoutMs = 22_000) {
 
   for (const model of modelChain) {
     const remaining = deadline - Date.now();
-    if (remaining < 1500) break;
+    if (remaining < 1200) break;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.min(remaining, 15_000));
+    const timer = setTimeout(() => controller.abort(), Math.min(remaining, 6_000));
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model

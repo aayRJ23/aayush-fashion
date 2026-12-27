@@ -54,6 +54,7 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
     try {
       const data = await apiRequest("/api/chat", {
         method: "POST",
+        timeoutMs: 22000,
         body: { message: clean }
       });
       await new Promise((r) => setTimeout(r, 340));

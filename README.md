@@ -1,4 +1,4 @@
-# Aayush Fashion — Full-Stack Luxury Clothing Store & Admin Studio
+# Aayush Fashion — Full-Stack Luxury Clothing Store, AI Stylist & Admin Studio
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-aayush--fashion.onrender.com-a67c46?style=for-the-badge&logo=render&logoColor=white)](https://aayush-fashion.onrender.com)
 [![GitHub Repo](https://img.shields.io/badge/GitHub-aayRJ23/aayush--fashion-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/aayRJ23/aayush-fashion)
@@ -9,81 +9,100 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22-339933?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Express](https://img.shields.io/badge/Express-4-000000?style=flat-square&logo=express&logoColor=white)
 ![MongoDB Atlas](https://img.shields.io/badge/MongoDB_Atlas-Mongoose-47A248?style=flat-square&logo=mongodb&logoColor=white)
+![Gemini AI](https://img.shields.io/badge/Gemini_AI-3.5_Flash-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)
+![PWA](https://img.shields.io/badge/PWA-Installable-a67c46?style=flat-square&logo=pwa&logoColor=white)
 
-> **Aayush Fashion** is a modern, full-stack luxury clothing store featuring a **React 19 + Framer Motion** storefront, **Express REST API**, **MongoDB Atlas** cloud persistence, a **Gemini AI Personal Stylist (Function Calling + multi-model fallback)**, **Visual Search ("Shop by Photo")**, **AI Outfit Builder**, **Smart Size Recommender**, **real-time SSE order updates**, **side-by-side product compare**, **branded Tax Invoice PDF with QR tracking**, **Razorpay test checkout**, and an **Executive Admin Studio with AI Business Copilot**.
+> **Aayush Fashion** is a production-deployed luxury fashion e-commerce platform featuring a **React 19 + Framer Motion** storefront, **Installable Full-Screen PWA**, **3-Way Authentication** (Password, **Brevo HTTPS Email OTP**, & **Google OAuth**), **Gemini AI Personal Stylist (Function Calling + multi-model fallback)**, **Visual Search**, **Voice Shopping**, **Cloud Wishlist**, **Multi-Address Book**, **Rewards Wallet**, **Order Cancel/Return Workflows**, **Real-Time SSE Tracking**, **Branded Tax Invoice PDF + QR**, and an **Executive Admin Studio with AI Business Copilot & Audit Log**.
 
 ---
 
-## 📸 Screenshots *(click any preview to zoom)*
+## 📸 Screenshots *(Light Mode — click any preview to zoom)*
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="assets/screenshots/home.jpg"><img src="assets/screenshots/home.jpg" width="420" alt="Aayush Fashion Hero Storefront" /></a><br/>
-      <sub><b>Storefront & Animated Hero</b></sub>
+      <a href="assets/screenshots/home.jpg"><img src="assets/screenshots/home.jpg" width="430" alt="Aayush Fashion Storefront" /></a><br/>
+      <sub><b>Storefront &amp; Animated Editorial Hero</b></sub>
     </td>
     <td align="center" width="50%">
-      <a href="assets/screenshots/chatbot.jpg"><img src="assets/screenshots/chatbot.jpg" width="420" alt="Live MongoDB Atlas Chatbot" /></a><br/>
-      <sub><b>Live Concierge Chatbot (MongoDB Atlas)</b></sub>
+      <a href="assets/screenshots/auth-modal.jpg"><img src="assets/screenshots/auth-modal.jpg" width="430" alt="Sign In Modal with Email OTP and Google Sign-In" /></a><br/>
+      <sub><b>Unified Auth — Password, Email OTP &amp; Google Sign-In</b></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="assets/screenshots/admin-overview.jpg"><img src="assets/screenshots/admin-overview.jpg" width="420" alt="Admin Studio Overview Dashboard" /></a><br/>
-      <sub><b>Admin Studio — Analytics & KPIs</b></sub>
+      <a href="assets/screenshots/chatbot.jpg"><img src="assets/screenshots/chatbot.jpg" width="430" alt="AI Personal Stylist Concierge" /></a><br/>
+      <sub><b>AI Personal Stylist (Voice + Function Calling)</b></sub>
     </td>
     <td align="center" width="50%">
-      <a href="assets/screenshots/admin-dark.jpg"><img src="assets/screenshots/admin-dark.jpg" width="420" alt="Admin Promo Codes Dark Mode" /></a><br/>
-      <sub><b>Promo Codes Manager (Dark Mode)</b></sub>
+      <a href="assets/screenshots/profile.jpg"><img src="assets/screenshots/profile.jpg" width="430" alt="Account Profile with Rewards Wallet and Address Book" /></a><br/>
+      <sub><b>Account Profile — Rewards Wallet, Addresses &amp; Fit Profile</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/admin-overview.jpg"><img src="assets/screenshots/admin-overview.jpg" width="430" alt="Admin Studio Overview with AI Business Copilot" /></a><br/>
+      <sub><b>Admin Studio — AI Copilot, Date-Range Analytics &amp; Funnel</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/admin-promos.jpg"><img src="assets/screenshots/admin-promos.jpg" width="430" alt="Admin Promo Codes Manager" /></a><br/>
+      <sub><b>Promo Codes Manager (Light Mode)</b></sub>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <a href="assets/screenshots/tablet-store.jpg"><img src="assets/screenshots/tablet-store.jpg" width="230" alt="iPad Tablet Responsive Layout" /></a>
-  &nbsp;&nbsp;&nbsp;
-  <a href="assets/screenshots/mobile-store.jpg"><img src="assets/screenshots/mobile-store.jpg" width="160" alt="Mobile Dark Mode Layout" /></a>
+  <a href="assets/screenshots/tablet-store.jpg"><img src="assets/screenshots/tablet-store.jpg" width="240" alt="Tablet Responsive Layout" /></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="assets/screenshots/mobile-store.jpg"><img src="assets/screenshots/mobile-store.jpg" width="150" alt="Mobile Responsive Layout" /></a>
   <br/>
-  <sub><b>Responsive across iPad / Tablet & Mobile (Light & Dark Mode)</b></sub>
+  <sub><b>Responsive across iPad / Tablet &amp; Mobile (Installable Full-Screen PWA with custom AF icon)</b></sub>
 </p>
 
 ---
 
-## ✨ Key Features
+## ✨ Complete Feature Suite
 
-### 🛍️ Storefront (React + Framer Motion)
-- **Editorial Luxury Design System** — *Cormorant Garamond* & *Plus Jakarta Sans* typography with warm alabaster **Light Mode** & deep obsidian **Dark Mode** (`localStorage` persisted).
-- **Animated Hero Slider** — 3 full-bleed campaign slides with Ken Burns zoom, staggered typography reveals, dots, arrows & pause-on-hover.
-- **5 Curated Departments (34+ Products)** — **Men**, **Women**, **Kids**, **Footwear**, and **Accessories** with verified local high-resolution photography.
-- **Live Backend Filtering & Sorting** — Instant category tabs (`layoutId` spring pill), keyword search, sorting (*Featured, Price Low→High, High→Low, Top Rated*), and shimmer skeleton loaders.
-- **Shopping Bag & Wishlist Drawers** — Size selection, quantity steppers, free-shipping progress bar (`₹2,999+`), dynamic **MongoDB Atlas promo code validation** (`AAYUSH20`, `WELCOME10`), and one-click move from wishlist to bag.
-- **Product Quick View & Reviews** — Full product modal with color finish swatches, live stock count, size pills, and authenticated review submission saved to MongoDB Atlas.
-- **Demo Checkout (Simulated Payment)** — Card / UPI / COD demo flow with **server-side price & promo calculation** (prevents client-side total tampering) and generated `#AF-XXXXXX` order IDs.
+### 🔐 3-Way Authentication (Production-Ready, ₹0 Cost)
+- **Email & Password** — Node `crypto.scryptSync` per-user salted hashing + `timingSafeEqual` + HMAC-SHA256 JWT.
+- **Email OTP (Brevo HTTPS API + Gmail SMTP Fallback)** — 6-digit CSPRNG OTPs stored **HMAC-SHA256 hashed** with **5-min MongoDB TTL auto-expiry**, **60s resend cooldown**, **max 5 attempts**, and **rate limiting** (`429`). Works smoothly on Render Free Tier via HTTPS port `443`.
+- **Google Sign-In (`GOOGLE_CLIENT_ID`)** — Live **In Production** Google Identity Services OAuth 2.0 ID token verification (`POST /api/auth/google`).
+- **Guest Guard Toasts** — Unsigned shoppers receive crisp prompts to sign in when saving to cloud wishlist, posting reviews, or checking out.
 
-### 🤖 AI Suite (Google Gemini + Smart Fallback Engine)
-- **AI Personal Stylist (`POST /api/chat`)** — Gemini **Function Calling** (`search_products`, `build_outfit`, `track_order`, `get_active_promos`) with automatic **multi-model fallback** (`gemini-3.5-flash` → `3.5-flash-lite` → `3.8` → `3.7` → `3.6`) + local Hinglish smart engine safety net.
-- **Visual Search — Shop by Photo (`POST /api/ai/visual-search`)** — Upload any fashion photo; **Gemini Vision** (or smart keyword matcher) ranks closest catalog matches.
-- **AI Outfit Builder (`GET /api/ai/outfit/:code`)** — One-click **"Style This With AI"** creates a 3-piece complementary look with **automatic 10% Complete Look bundle savings** when 3+ distinct categories are in the bag.
-- **AI Review Summarizer & Sentiment (`GET /api/ai/reviews/summary`)** — Product & store-wide `Positive / Mixed / Caution` sentiment tags, rating distribution, and takeaway summaries.
-- **AI Smart Size Recommender (`POST /api/ai/size-recommend`)** — Height, weight & fit preference recommender for Apparel (`XS–XXL` / Kids) and Footwear (`UK` sizes) with confidence %.
-- **AI Admin Business Copilot (`GET /api/admin/ai-copilot`)** — Live executive insights on revenue drivers, slow categories, low-stock risks, customer sentiment, and **one-click Promo Campaign launch**.
+### 🤖 AI Suite (Google Gemini `3.5-flash` + Multi-Model Fallback)
+- **AI Personal Stylist (`POST /api/chat`)** — Gemini **Function Calling** (`search_products`, `build_outfit`, `track_order`, `get_active_promos`) with **multi-model fallback** (`3.5-flash → 3.5-flash-lite → 3.8 → 3.7 → 3.6`), **Gemini 3.x `thoughtSignature`** preservation, and deterministic Hinglish fallback engine.
+- **AI Fit & Wardrobe Memory** — Remembers signed-in user's saved height, weight, preferred fit, favorite department, and **past purchased sizes**.
+- **AI Voice Shopping** — Free **Web Speech API** (`en-IN`) mic input inside both **Catalog Search** and **Stylist Chatbot**.
+- **Visual Search — Shop by Photo (`POST /api/ai/visual-search`)** — Upload any fashion photo; **Gemini Vision** ranks closest catalog pieces.
+- **AI Outfit Builder (`GET /api/ai/outfit/:code`)** — 3-piece complementary looks with **automatic 10% Complete Look bundle savings** across 3+ distinct categories.
+- **AI Smart Size Recommender (`POST /api/ai/size-recommend`)** — Height/weight/fit recommendations for Apparel & UK Footwear, auto-filled from saved profile.
+- **AI Review Summarizer & Sentiment (`GET /api/ai/reviews/summary`)** — `Positive / Mixed / Caution` sentiment badges & takeaway summaries.
+- **AI Admin Business Copilot (`GET /api/admin/ai-copilot`)** — Live executive strategy insights + **one-click Promo Campaign launch**.
 
-### ✨ Unique Storefront & UX Upgrades
-- **Real-Time Order Updates (SSE)** — `GET /api/events/orders` pushes live status changes from Admin Studio straight to customer order timelines without refresh.
-- **Smart Compare Mode** — Compare up to 3 products side-by-side (`Best Value` & `Top Rated` highlights).
-- **Branded Tax Invoice PDF + QR Code** — GST breakup, payment reference, scannable tracking QR (`qrcode`), and clean print/PDF export.
-- **Price Drop & Back-in-Stock Alerts (`POST /api/alerts`)** — Auto-triggers when Admin lowers price or restocks `0 → >0`, with optional **Resend** email delivery.
-- **Recently Viewed & "Curated For You"** — Personalized shelf powered by `/api/products/recommendations`.
-- **Semantic Fashion Search (`GET /api/search/semantic`)** — Synonym expansion + Hinglish budget (`under 5000`) & category intent ranking.
+### 🛍️ Storefront, Account & Unique UX
+- **Installable Full-Screen PWA** — Custom champagne-gold **`AF`** favicon (`32/64`), Apple Touch Icon (`180×180`), `192/512` manifest icons & offline-resilient service worker (`sw.js`).
+- **Cloud Wishlist Sync (`GET/POST /api/wishlist`)** — Syncs saved pieces across devices in MongoDB.
+- **Editorial Account Profile (No Picture Required)** — Personal details, **Multi-Address Book** (`Home / Office / Parents`), **Style & Fit Preferences**, **Price/Stock Alerts**, **Change Password**, and live account KPIs.
+- **Aayush Rewards Wallet** — Earn **5% reward points** on every order (`1 pt = ₹1`), redeem up to **25%** directly at checkout!
+- **Order Cancel (Atomic Stock Restock) & Return/Exchange Requests** — Customers can cancel `Placed`/`Packed` orders (instant `$inc` stock restore) or submit Return/Exchange requests on delivered orders.
+- **Reviews Rating Filter + `Verified Buyer` Badge** — Filter `All / 5★ → 1★`; server verifies real purchase history before awarding badge.
+- **Real-Time Order Updates (SSE)** — `GET /api/events/orders` pushes live status updates without page refresh.
+- **Smart Compare Mode** — Side-by-side comparison for up to 3 products (`Best Value` & `Top Rated` highlights).
+- **Branded Tax Invoice PDF + QR Code** — GST breakup, payment reference, scannable tracking QR (`qrcode`), and print/PDF export.
+- **Price Drop & Back-in-Stock Alerts** — Auto-triggered when Admin reduces price or restocks `0 → >0` with live email delivery.
+- **Recently Viewed & "Curated For You"** + **Semantic Fashion Search** (`GET /api/search/semantic`).
+- **Dedicated Legal Pages** — Clean `/privacy` and `/terms` routes.
 
 ### 🛡️ Executive Admin Studio (Role-Protected)
-1. **Overview Analytics** — KPI cards (Gross Revenue, Avg. Order Value, Active Catalog, Community), **Revenue by Department** chart, **Order Fulfillment Funnel**, Recent Orders & **Low Stock Watchlist** (`+10` quick restock).
-2. **Orders & Fulfillment** — Search, status filter pills, Order Detail modal, live status dropdowns, delete demo orders, and **CSV Export**.
-3. **Products & Inventory CRUD** — Search, department filter, low-stock toggle, Add/Edit modal with photo presets, inline `±5` stock steppers & delete.
-4. **Customers & Users** — View total orders & spend per user + toggle `customer ↔ admin` role (with self-demotion guard).
-5. **Reviews Moderation** — Inspect & remove reviews from MongoDB Atlas.
-6. **Journal Subscribers** — View newsletter signups, remove entries & **CSV Export**.
-7. **Live Promo Codes** — Create, pause/activate, delete & monitor real usage/discount totals (immediately active in bag & checkout!).
+1. **Overview & Date-Range Analytics (`7D / 30D / 90D / All`)** — AI Copilot, Revenue by Department, Fulfillment Funnel, Pending Return/Exchange Queue & Low Stock Watchlist.
+2. **Orders & Fulfillment** — Search, filter, status updates (SSE live push), Return/Exchange approval/rejection, delete & CSV export.
+3. **Products & Inventory CRUD** — Add/Edit/Delete, photo presets, `±5` stock steppers & automatic alert triggers.
+4. **Customers & Users** — Spend & order metrics + role toggle (`customer ↔ admin`).
+5. **Reviews Moderation** — AI sentiment overview + delete controls.
+6. **Journal Subscribers** — View, manage & CSV export.
+7. **Promo Codes Manager** — Create, pause/activate, delete & real-time discount tracking.
+8. **Abandoned Carts** — View synced shopper carts & send **1-click Brevo reminder emails**.
+9. **Admin Audit Log** — Full action history (`adminEmail`, `action`, `target`, `timestamp`) + CSV export.
 
 ---
 
@@ -91,51 +110,12 @@
 
 ```mermaid
 flowchart LR
-    U["React 19 + Vite UI<br/>(Framer Motion + Lucide)"] -->|REST JSON + JWT| E["Express.js API Server<br/>(Node.js 22)"]
+    U["React 19 + Vite PWA<br/>(Framer Motion + Voice API)"] -->|REST JSON + JWT + SSE| E["Express.js API Server<br/>(Rate Limit + Sanitizer + Idempotency)"]
     E -->|Mongoose ODM| M[("MongoDB Atlas<br/>aayush_fashion")]
-    E -->|Static Assets| I["Verified Local Photography<br/>(/images)"]
-```
-
----
-
-## 📁 Project Structure
-
-```text
-aayush-fashion/
-├── assets/
-│   ├── images/              # 39 visually verified fashion product & editorial photos
-│   └── screenshots/         # Optimized README showcase previews
-├── client/                  # React 19 + Vite + Framer Motion frontend
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── Navbar.jsx
-│   │   │   ├── HeroSlider.jsx
-│   │   │   ├── ProductCard.jsx
-│   │   │   ├── DrawersAndModals.jsx
-│   │   │   ├── Chatbot.jsx
-│   │   │   ├── OrdersView.jsx
-│   │   │   └── AdminDashboard.jsx
-│   │   ├── api.js           # Fetch helper & JWT storage
-│   │   ├── App.jsx
-│   │   ├── main.jsx
-│   │   └── styles.css       # Light/Dark luxury design system
-│   ├── index.html
-│   └── vite.config.js
-├── server/                  # Node.js + Express + Mongoose backend
-│   ├── config/
-│   │   └── db.js            # Atlas connection, scrypt hashing, JWT & auto-seed
-│   ├── models/
-│   │   └── index.js         # User, Product, Order, Review, Newsletter, PromoCode
-│   ├── seed/
-│   │   └── catalog.js       # 34 curated products, hero slides, categories & reviews
-│   ├── .env.example         # Environment variables template
-│   ├── index.js             # Express REST APIs + SPA static hosting
-│   └── package.json
-├── .gitignore
-├── LICENSE                  # MIT License
-├── package.json             # Root monorepo scripts
-├── render.yaml              # Render one-click deployment blueprint
-└── README.md
+    E -->|HTTPS Multi-Model| G["Google Gemini API<br/>(3.5 Flash + Vision + Tools)"]
+    E -->|HTTPS API| B["Brevo Transactional Email<br/>(OTP + Orders + Alerts)"]
+    E -->|ID Token Verify| O["Google OAuth 2.0"]
+    E -->|HMAC Verify| R["Razorpay Test Mode"]
 ```
 
 ---
@@ -149,7 +129,7 @@ cd aayush-fashion
 ```
 
 ### 2. Configure Environment Variables
-Copy `server/.env.example` to `server/.env` and add your MongoDB Atlas connection string:
+Copy `server/.env.example` to `server/.env`:
 ```env
 PORT=5000
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/aayush_fashion?retryWrites=true&w=majority
@@ -161,30 +141,23 @@ RAZORPAY_KEY_SECRET=
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash
 GOOGLE_CLIENT_ID=
+BREVO_API_KEY=
+EMAIL_FROM_NAME=Aayush Fashion
+EMAIL_FROM_ADDRESS=your-verified-sender@gmail.com
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USER=
+SMTP_PASS=
 RESEND_API_KEY=
-EMAIL_FROM=Aayush Fashion <onboarding@resend.dev>
 ```
 
-### 3. Install Dependencies
+### 3. Install, Test, Build & Run
 ```bash
 npm --prefix server install
 npm --prefix client install
-```
-
-### 4. Build & Run
-```bash
-npm run build   # Builds React frontend into client/dist
-npm start       # Starts Express API + serves React app at http://127.0.0.1:5000
-```
-On first startup against an empty database, `server/config/db.js` automatically seeds **34 products**, **4 reviews**, **2 promo codes**, **2 sample orders**, and the **demo accounts**.
-
-For active frontend development with hot reload:
-```bash
-# Terminal 1
-npm run server
-
-# Terminal 2
-npm run client
+npm test        # Runs 13 automated Node unit tests
+npm run build   # Builds React production bundle into client/dist
+npm start       # Starts Express API + serves app at http://127.0.0.1:5000
 ```
 
 ---
@@ -196,52 +169,25 @@ npm run client
 | **Customer** | `demo@aayushfashion.com` | `Demo@1234` |
 | **Admin Studio** | `admin@aayushfashion.com` | `Admin@1234` |
 
-- **Promo Codes:** `AAYUSH20` (`20% off`) · `WELCOME10` (`10% off`)
+- **Promo Codes:** `AAYUSH20` (`20% off`) · `WELCOME10` (`10% off`) · Automatic **`10%` Complete Look** bundle discount on 3+ categories
 - **Sample Tracking IDs:** `#AF-854210` (*Shipped*) · `#AF-741902` (*Delivered*)
-
-> **Note:** Payments are strictly **demo / simulated** — no real transactions are processed.
-
----
-
-## 🔌 Core API Endpoints
-
-| Method | Endpoint | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | Public | API & MongoDB Atlas status |
-| `GET` | `/api/storefront` | Public | Hero slides & department counts |
-| `GET` | `/api/products` | Public | Filter, search & sort catalog |
-| `POST` | `/api/auth/register` | Public | Register new customer |
-| `POST` | `/api/auth/login` | Public | Sign in & receive JWT |
-| `POST` | `/api/orders` | Public/Auth | Place demo order (server-side pricing) |
-| `GET` | `/api/orders/track/:code` | Public | Track order by `#AF-XXXXXX` |
-| `GET` | `/api/orders/mine` | Auth | Signed-in user order history |
-| `GET` | `/api/promos/validate/:code` | Public | Validate active promo code |
-| `POST` | `/api/reviews` | Auth | Submit review to MongoDB Atlas |
-| `POST` | `/api/newsletter` | Public | Subscribe to journal |
-| `POST` | `/api/chat` | Public | Live Atlas concierge replies |
-| `GET/POST/PUT/DELETE` | `/api/admin/*` | **Admin** | Analytics, Orders, Inventory, Users, Reviews, Subscribers & Promos |
 
 ---
 
 ## 🔒 Security & System Design Highlights
-- **Atomic Inventory Deduction (`$inc` + conditional `$gte`)** with automatic rollback on multi-item partial stock failure.
-- **Idempotency Keys (`IdempotencyKey` TTL collection + `X-Idempotency-Key`)** preventing duplicate orders on COD & Razorpay checkout.
-- **Security Headers + Sliding-Window Rate Limiting (`429`) + Input Sanitization** stripping `__proto__`, `constructor`, `prototype`, and `$` operators.
-- **Password hashing** via Node's built-in `crypto.scryptSync` with random 16-byte per-user salts & `timingSafeEqual`.
-- **Stateless HMAC-SHA256 JWT** verification middleware with role-based access control (`admin` vs `customer`).
-- **Server-side pricing, promo & 10% Complete Look bundle validation** preventing client-side total tampering.
-- **Automated Tests & CI** — Run `npm test` (`node --test server/tests/core.test.js`, 11 unit tests) + GitHub Actions CI (`.github/workflows/ci.yml`).
-- **Live Google OAuth ready** — `AuthModal` activates automatically when `GOOGLE_CLIENT_ID` is configured.
-- All secrets stored in `server/.env` and excluded via `.gitignore`.
+- **Atomic Inventory Deduction & Rollback** (`$inc` + conditional `$gte`) on checkout and cancellation/approved returns.
+- **Idempotency Keys** (`IdempotencyKey` TTL collection + `X-Idempotency-Key`) preventing duplicate COD & Razorpay orders.
+- **HMAC-SHA256 OTP Hashing** with 5-minute TTL, 60-second cooldown & max 5 verification attempts.
+- **Security Headers + Sliding-Window Rate Limiting (`429`) + Prototype/`$` Sanitization** across all API routes.
+- **Server-side pricing, promo, bundle & reward-points cap validation** preventing client-side tampering.
+- **Automated Tests:** `npm test` (`node --test server/tests/core.test.js`, **13/13 passing**).
 
 ---
 
 ## 👨‍💻 Author
 
 **Aayush Raj** ([@aayRJ23](https://github.com/aayRJ23)) — Full-Stack Developer  
-Passionate about crafting clean, animated, user-first web experiences using **React**, **Node.js**, **Express**, and **MongoDB**.
-
----
+Built with **React 19**, **Vite**, **Framer Motion**, **Node.js**, **Express**, **MongoDB Atlas**, **Google Gemini AI**, and **Brevo**.
 
 ## 📄 License
-Licensed under the [MIT License](LICENSE). Built as a portfolio / showcase project — feel free to explore, fork, and adapt!
+Licensed under the [MIT License](LICENSE).
