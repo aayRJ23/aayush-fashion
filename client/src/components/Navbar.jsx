@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   LogOut
 } from "lucide-react";
+import NotificationCenter from "./NotificationCenter";
 
 export default function Navbar({
   view,
@@ -28,7 +29,18 @@ export default function Navbar({
   onOpenCart,
   user,
   onOpenAuth,
-  onLogout
+  onLogout,
+  notifications = [],
+  unreadNotifCount = 0,
+  notifPulseKey = 0,
+  socketConnected = false,
+  onOpenGuestNotifications,
+  onMarkNotifRead,
+  onMarkAllNotifRead,
+  onDismissNotif,
+  onClearNotifs,
+  onSelectNotification,
+  showToast
 }) {
   const [scrolled, setScrolled] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -162,6 +174,21 @@ export default function Navbar({
                 {wishlistCount}
               </motion.span>
             </button>
+
+            <NotificationCenter
+              user={user}
+              notifications={notifications}
+              unreadCount={unreadNotifCount}
+              pulseKey={notifPulseKey}
+              connected={socketConnected}
+              onOpenGuest={onOpenGuestNotifications}
+              onMarkRead={onMarkNotifRead}
+              onMarkAllRead={onMarkAllNotifRead}
+              onDismiss={onDismissNotif}
+              onClearAll={onClearNotifs}
+              onSelectNotification={onSelectNotification}
+              showToast={showToast}
+            />
 
             <button
               className="icon-btn badge-btn"

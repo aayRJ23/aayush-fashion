@@ -17,7 +17,8 @@ const {
   PriceStockAlert,
   IdempotencyKey,
   OtpCode,
-  AdminAuditLog
+  AdminAuditLog,
+  Notification
 } = require("./models");
 const {
   connectDB,
@@ -65,6 +66,8 @@ const {
   broadcastReviewCreated,
   broadcastPromosChanged,
   broadcastToUser,
+  broadcastNotification,
+  broadcastNotificationSync,
   getSSEClientCount
 } = require("./services/realtime");
 const {
@@ -242,6 +245,58 @@ async function logAdminAction(req, action, target = "", details = "") {
   }
 }
 
+function serializeNotification(doc, userId = null) {
+  if (!doc) return null;
+  const uid = userId ? String(userId) : null;
+  return {
+    id: String(doc._id || doc.id),
+    recipientId: doc.recipientId ? String(doc.recipientId) : null,
+    recipientRole: doc.recipientRole || "customer",
+    type: doc.type || "system",
+    title: doc.title,
+    message: doc.message,
+    linkView: doc.linkView || "home",
+    meta: doc.meta || {},
+    read: uid ? (doc.readBy || []).includes(uid) : false,
+    createdAt: doc.createdAt ? new Date(doc.createdAt).toISOString() : new Date().toISOString()
+  };
+}
+
+async function createNotification({
+  recipientId = null,
+  recipientRole = "customer",
+  type = "system",
+  title,
+  message,
+  linkView = "home",
+  meta = {}
+}) {
+  try {
+    if (!title || !message) return null;
+    const validRecipient =
+      recipientRole === "customer" && recipientId && mongoose.Types.ObjectId.isValid(recipientId)
+        ? recipientId
+        : null;
+    if (recipientRole === "customer" && !validRecipient) return null;
+
+    const doc = await Notification.create({
+      recipientId: validRecipient,
+      recipientRole,
+      type,
+      title: String(title).slice(0, 120),
+      message: String(message).slice(0, 300),
+      linkView,
+      meta: meta || {}
+    });
+    const serialized = serializeNotification(doc);
+    broadcastNotification(serialized);
+    return serialized;
+  } catch {
+    // never fail primary business action due to notification write
+    return null;
+  }
+}
+
 async function applyOrderRewards(userId, order) {
   if (!userId || !mongoose.Types.ObjectId.isValid(userId)) return;
   const user = await User.findById(userId);
@@ -255,6 +310,14 @@ async function applyOrderRewards(userId, order) {
       orderCode: order.orderCode,
       note: `Redeemed on #${order.orderCode}`
     });
+    createNotification({
+      recipientId: userId,
+      type: "rewards",
+      title: "Reward Points Redeemed",
+      message: `You saved ₹${deduct.toLocaleString("en-IN")} using ${deduct} reward points on #${order.orderCode}.`,
+      linkView: "profile",
+      meta: { orderCode: order.orderCode }
+    });
   }
   if (order.pointsEarned > 0) {
     user.rewardsPoints = (user.rewardsPoints || 0) + order.pointsEarned;
@@ -263,6 +326,14 @@ async function applyOrderRewards(userId, order) {
       points: order.pointsEarned,
       orderCode: order.orderCode,
       note: `5% earned on #${order.orderCode}`
+    });
+    createNotification({
+      recipientId: userId,
+      type: "rewards",
+      title: `+${order.pointsEarned} Reward Points Earned`,
+      message: `You earned ${order.pointsEarned} points from order #${order.orderCode}. Balance: ${user.rewardsPoints} pts.`,
+      linkView: "profile",
+      meta: { orderCode: order.orderCode }
     });
   }
   user.savedCart = [];
@@ -295,6 +366,25 @@ async function decrementOrderStock(orderItems) {
     }
     decremented.push({ code: item.productId, qty });
     changes.push({ id: updated.code, stock: updated.stock });
+    if (updated.stock === 0) {
+      createNotification({
+        recipientRole: "admin",
+        type: "alert",
+        title: "Out of Stock",
+        message: `${updated.name} just sold out! Restock soon to avoid missed orders.`,
+        linkView: "admin",
+        meta: { productId: updated.code, tab: "products" }
+      });
+    } else if (updated.stock <= 5) {
+      createNotification({
+        recipientRole: "admin",
+        type: "alert",
+        title: "Low Stock Warning",
+        message: `${updated.name} has only ${updated.stock} unit(s) remaining.`,
+        linkView: "admin",
+        meta: { productId: updated.code, tab: "products" }
+      });
+    }
   }
   broadcastStockUpdate(changes);
   return { ok: true };
@@ -315,6 +405,17 @@ async function checkAndTriggerAlerts(productDoc, oldPrice, oldStock) {
       al.deliveryLog = emailRes.status;
       await al.save();
       triggered.push(al);
+      const targetUserId = al.userId || (await User.findOne({ email: al.email }).select("_id").lean())?._id;
+      if (targetUserId) {
+        createNotification({
+          recipientId: targetUserId,
+          type: "alert",
+          title: "Back in Stock!",
+          message: `${productDoc.name} is now available again (${productDoc.stock} in stock).`,
+          linkView: "catalog",
+          meta: { productId: productDoc.code }
+        });
+      }
     }
   }
   if (productDoc.price < oldPrice) {
@@ -331,6 +432,17 @@ async function checkAndTriggerAlerts(productDoc, oldPrice, oldStock) {
         al.deliveryLog = emailRes.status;
         await al.save();
         triggered.push(al);
+        const targetUserId = al.userId || (await User.findOne({ email: al.email }).select("_id").lean())?._id;
+        if (targetUserId) {
+          createNotification({
+            recipientId: targetUserId,
+            type: "alert",
+            title: "Price Drop Alert!",
+            message: `${productDoc.name} dropped from ₹${oldPrice.toLocaleString("en-IN")} to ₹${productDoc.price.toLocaleString("en-IN")}.`,
+            linkView: "offers",
+            meta: { productId: productDoc.code }
+          });
+        }
       }
     }
   }
@@ -339,6 +451,14 @@ async function checkAndTriggerAlerts(productDoc, oldPrice, oldStock) {
       count: triggered.length,
       productName: productDoc.name,
       message: `${triggered.length} customer alert(s) triggered for ${productDoc.name}.`
+    });
+    createNotification({
+      recipientRole: "admin",
+      type: "alert",
+      title: "Customer Alerts Triggered",
+      message: `${triggered.length} alert(s) sent for ${productDoc.name}.`,
+      linkView: "admin",
+      meta: { productId: productDoc.code, tab: "alerts" }
     });
   }
   return triggered.length;
@@ -551,6 +671,22 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
   });
   const user = { id: String(created._id), name: created.name, email: created.email, role: created.role };
   const token = signToken({ sub: user.id, role: user.role });
+  createNotification({
+    recipientId: user.id,
+    type: "system",
+    title: "Welcome to Aayush Fashion",
+    message: "Your private account is ready. Use code WELCOME10 for 10% off your first order.",
+    linkView: "offers",
+    meta: { promoCode: "WELCOME10" }
+  });
+  createNotification({
+    recipientRole: "admin",
+    type: "system",
+    title: "New Client Joined",
+    message: `${created.name} (${created.email}) created an account.`,
+    linkView: "admin",
+    meta: { tab: "users" }
+  });
   res.status(201).json({ token, user });
 });
 
@@ -839,6 +975,13 @@ app.post("/api/profile/password", requireAuth, authLimiter, async (req, res) => 
   }
   user.passwordHash = hashPassword(newPassword);
   await user.save();
+  createNotification({
+    recipientId: user._id,
+    type: "security",
+    title: "Password Updated",
+    message: "Your account password was changed successfully. Contact support if this wasn't you.",
+    linkView: "profile"
+  });
   res.json({ ok: true, message: "Password updated securely." });
 });
 
@@ -897,6 +1040,21 @@ app.post("/api/reviews", requireAuth, async (req, res) => {
   });
   const serialized = serializeReview(created);
   broadcastReviewCreated(serialized);
+  createNotification({
+    recipientId: req.user.id,
+    type: "review",
+    title: created.verifiedPurchase ? "Verified Review Published" : "Review Published",
+    message: `Thank you for sharing your ${rating}★ review for ${productName}.`,
+    linkView: "reviews"
+  });
+  createNotification({
+    recipientRole: "admin",
+    type: "review",
+    title: `New ${rating}★ Client Review`,
+    message: `${req.user.name} (${city}): "${quote.slice(0, 90)}${quote.length > 90 ? "…" : ""}"`,
+    linkView: "admin",
+    meta: { tab: "reviews" }
+  });
   res.status(201).json({ review: serialized });
 });
 
@@ -1022,6 +1180,22 @@ app.post("/api/orders/:id/cancel", requireAuth, async (req, res) => {
   await restoreOrderStock(order.items);
   const serialized = serializeOrder(order);
   broadcastOrderEvent("order_updated", { ...serialized, userId: order.userId });
+  createNotification({
+    recipientId: order.userId,
+    type: "status",
+    title: `Order #${order.orderCode} Cancelled`,
+    message: "Your order has been cancelled and items have been returned to stock.",
+    linkView: "orders",
+    meta: { orderCode: order.orderCode }
+  });
+  createNotification({
+    recipientRole: "admin",
+    type: "order",
+    title: `Order #${order.orderCode} Cancelled`,
+    message: `${order.customerName} cancelled their order (₹${order.total.toLocaleString("en-IN")}).`,
+    linkView: "admin",
+    meta: { orderCode: order.orderCode, tab: "orders" }
+  });
   res.json({ ok: true, order: serialized, message: "Order cancelled and stock restored." });
 });
 
@@ -1057,6 +1231,22 @@ app.post("/api/orders/:id/return", requireAuth, async (req, res) => {
     orderCode: order.orderCode,
     message: `${type.toUpperCase()} requested for #${order.orderCode}`
   });
+  createNotification({
+    recipientId: order.userId,
+    type: "return",
+    title: `${type === "exchange" ? "Exchange" : "Return"} Request Received`,
+    message: `We received your ${type} request for #${order.orderCode}. Our concierge will review shortly.`,
+    linkView: "orders",
+    meta: { orderCode: order.orderCode }
+  });
+  createNotification({
+    recipientRole: "admin",
+    type: "return",
+    title: `New ${type === "exchange" ? "Exchange" : "Return"} Request`,
+    message: `#${order.orderCode} (${order.customerName}): ${reason.slice(0, 80)}`,
+    linkView: "admin",
+    meta: { orderCode: order.orderCode, tab: "orders" }
+  });
   res.json({ ok: true, order: serialized, message: `${type.toUpperCase()} request submitted.` });
 });
 
@@ -1073,6 +1263,14 @@ app.post("/api/newsletter", async (req, res) => {
     });
   }
   await Newsletter.create({ email });
+  createNotification({
+    recipientRole: "admin",
+    type: "system",
+    title: "New Journal Subscriber",
+    message: `${email} subscribed to The Aayush Journal.`,
+    linkView: "admin",
+    meta: { tab: "newsletter" }
+  });
   res.status(201).json({
     alreadySubscribed: false,
     message: "Welcome to Aayush Fashion! Saved to MongoDB Atlas — code WELCOME10 unlocked."
@@ -1294,6 +1492,22 @@ app.post("/api/payments/razorpay/verify", async (req, res) => {
     const serialized = serializeOrder(updated);
     sendOrderConfirmationEmail(serialized).catch(() => {});
     broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
+    createNotification({
+      recipientId: updated.userId,
+      type: "order",
+      title: `Payment Confirmed · #${updated.orderCode}`,
+      message: `₹${updated.total.toLocaleString("en-IN")} received via ${String(safeChannel || "Razorpay").toUpperCase()}. We're preparing your atelier parcel.`,
+      linkView: "orders",
+      meta: { orderCode: updated.orderCode }
+    });
+    createNotification({
+      recipientRole: "admin",
+      type: "order",
+      title: `New Paid Order · #${updated.orderCode}`,
+      message: `${updated.customerName} (${updated.shippingCity}) · ₹${updated.total.toLocaleString("en-IN")}`,
+      linkView: "admin",
+      meta: { orderCode: updated.orderCode, tab: "orders" }
+    });
     return res.json({
       ok: true,
       stockWarning: stockRes.ok ? null : `Low stock on ${stockRes.failedName}`,
@@ -1400,6 +1614,22 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   }
   sendOrderConfirmationEmail(serialized).catch(() => {});
   broadcastOrderEvent("order_created", { ...serialized, userId: order.userId });
+  createNotification({
+    recipientId: order.userId,
+    type: "order",
+    title: `Order Confirmed · #${order.orderCode}`,
+    message: `Thank you, ${order.customerName}! Your ${safeMethod === "cod" ? "COD" : "order"} total is ₹${order.total.toLocaleString("en-IN")}.`,
+    linkView: "orders",
+    meta: { orderCode: order.orderCode }
+  });
+  createNotification({
+    recipientRole: "admin",
+    type: "order",
+    title: `New ${safeMethod === "cod" ? "COD" : ""} Order · #${order.orderCode}`.replace(/\s+/g, " "),
+    message: `${order.customerName} (${order.shippingCity}) · ₹${order.total.toLocaleString("en-IN")}`,
+    linkView: "admin",
+    meta: { orderCode: order.orderCode, tab: "orders" }
+  });
   res.status(201).json(responseBody);
 });
 
@@ -1595,6 +1825,13 @@ app.post("/api/admin/abandoned-carts/remind", requireAdmin, async (req, res) => 
   user.cartReminderSentAt = new Date();
   await user.save();
   await logAdminAction(req, "CART_REMINDER_SENT", user.email, `${user.savedCart.length} item(s)`);
+  createNotification({
+    recipientId: user._id,
+    type: "cart",
+    title: "Your Saved Bag is Waiting",
+    message: `You have ${user.savedCart.length} curated piece(s) waiting in your shopping bag.`,
+    linkView: "home"
+  });
   res.json({
     ok: emailRes.sent,
     message: emailRes.sent ? `Reminder email sent to ${user.email}` : emailRes.status
@@ -1620,6 +1857,17 @@ app.patch("/api/admin/orders/:id/return", requireAdmin, async (req, res) => {
   await logAdminAction(req, `RETURN_${decision.toUpperCase()}`, order.orderCode, order.returnRequest.type);
   const serialized = serializeOrder(order);
   broadcastOrderEvent("order_updated", { ...serialized, userId: order.userId });
+  createNotification({
+    recipientId: order.userId,
+    type: "return",
+    title: `${order.returnRequest.type === "exchange" ? "Exchange" : "Return"} ${decision} · #${order.orderCode}`,
+    message:
+      decision === "Approved"
+        ? `Your ${order.returnRequest.type} request has been approved${order.returnRequest.adminNote ? `: ${order.returnRequest.adminNote}` : "."}`
+        : `Your ${order.returnRequest.type} request was not approved${order.returnRequest.adminNote ? `: ${order.returnRequest.adminNote}` : "."}`,
+    linkView: "orders",
+    meta: { orderCode: order.orderCode }
+  });
   res.json({ ok: true, order: serialized });
 });
 
@@ -1682,6 +1930,13 @@ app.patch("/api/admin/users/:id/role", requireAdmin, async (req, res) => {
   }
   const updated = await User.findByIdAndUpdate(req.params.id, { role }, { new: true }).lean();
   if (!updated) return res.status(404).json({ error: "User not found." });
+  createNotification({
+    recipientId: updated._id,
+    type: "security",
+    title: "Account Role Updated",
+    message: `Your account access has been updated to ${role.toUpperCase()}.`,
+    linkView: "profile"
+  });
   res.json({ user: { id: String(updated._id), name: updated.name, email: updated.email, role: updated.role } });
 });
 
@@ -1752,6 +2007,14 @@ app.post("/api/admin/promos", requireAdmin, async (req, res) => {
   const created = await PromoCode.create({ code, discountPercent, label, active: true });
   await logAdminAction(req, "PROMO_CREATED", code, `${discountPercent}% off — ${label}`);
   broadcastPromosChanged();
+  createNotification({
+    recipientRole: "all",
+    type: "promo",
+    title: `New Offer: ${code} (${discountPercent}% Off)`,
+    message: `${label} — apply code ${code} at checkout to unlock ${discountPercent}% off your bag.`,
+    linkView: "offers",
+    meta: { promoCode: code }
+  });
   res.status(201).json({ promo: created });
 });
 
@@ -1793,6 +2056,23 @@ app.patch("/api/admin/orders/:id/status", requireAdmin, async (req, res) => {
   await logAdminAction(req, "ORDER_STATUS_UPDATED", updated.orderCode, `Marked ${status}`);
   const serialized = serializeOrder(updated);
   broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
+  createNotification({
+    recipientId: updated.userId,
+    type: "status",
+    title: `Order #${updated.orderCode} is ${status}`,
+    message:
+      status === "Packed"
+        ? "Your pieces are beautifully wrapped and ready for dispatch."
+        : status === "Shipped"
+        ? `Your parcel is on the way to ${updated.shippingCity}.`
+        : status === "Delivered"
+        ? "Your Aayush Fashion order has arrived! Hope you love it."
+        : status === "Cancelled"
+        ? "Your order status has been updated to Cancelled."
+        : `Your order status is now ${status}.`,
+    linkView: "orders",
+    meta: { orderCode: updated.orderCode }
+  });
   res.json({ order: serialized });
 });
 
@@ -1826,6 +2106,14 @@ app.post("/api/admin/products", requireAdmin, async (req, res) => {
   await logAdminAction(req, "PRODUCT_CREATED", created.code, `${created.name} (₹${created.price})`);
   const serialized = serializeProduct(created);
   broadcastCatalogChanged("created", serialized);
+  createNotification({
+    recipientRole: "all",
+    type: "drop",
+    title: `New Arrival: ${created.name}`,
+    message: `Just landed in ${created.category} at ₹${created.price.toLocaleString("en-IN")}. Explore it before it sells out.`,
+    linkView: "catalog",
+    meta: { productId: created.code }
+  });
   res.status(201).json({ product: serialized });
 });
 
@@ -1882,6 +2170,84 @@ app.get("/api/events/orders", (req, res) => {
 });
 
 // =============================================================
+// REAL-TIME NOTIFICATIONS API
+// =============================================================
+function buildNotificationQuery(user) {
+  const uid = String(user.id);
+  const or = [{ recipientId: user.id }, { recipientRole: "all" }];
+  if (user.role === "admin") or.push({ recipientRole: "admin" });
+  return {
+    $or: or,
+    dismissedBy: { $ne: uid }
+  };
+}
+
+app.get("/api/notifications", requireAuth, async (req, res) => {
+  const uid = String(req.user.id);
+  const filter = buildNotificationQuery(req.user);
+  const [rows, unreadCount] = await Promise.all([
+    Notification.find(filter).sort({ createdAt: -1 }).limit(40).lean(),
+    Notification.countDocuments({ ...filter, readBy: { $ne: uid } })
+  ]);
+  res.json({
+    notifications: rows.map((d) => serializeNotification(d, uid)),
+    unreadCount
+  });
+});
+
+app.patch("/api/notifications/:id/read", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid notification ID." });
+  }
+  const uid = String(req.user.id);
+  await Notification.updateOne(
+    { _id: req.params.id, ...buildNotificationQuery(req.user) },
+    { $addToSet: { readBy: uid } }
+  );
+  broadcastNotificationSync(uid, "notification:read", { id: req.params.id });
+  res.json({ ok: true });
+});
+
+app.post("/api/notifications/read-all", requireAuth, async (req, res) => {
+  const uid = String(req.user.id);
+  await Notification.updateMany(
+    { ...buildNotificationQuery(req.user), readBy: { $ne: uid } },
+    { $addToSet: { readBy: uid } }
+  );
+  broadcastNotificationSync(uid, "notification:read_all", {});
+  res.json({ ok: true });
+});
+
+app.delete("/api/notifications/:id", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid notification ID." });
+  }
+  const uid = String(req.user.id);
+  const doc = await Notification.findById(req.params.id);
+  if (!doc) return res.json({ ok: true });
+  if (doc.recipientRole === "customer" && String(doc.recipientId || "") === uid) {
+    await Notification.deleteOne({ _id: doc._id });
+  } else {
+    await Notification.updateOne({ _id: doc._id }, { $addToSet: { dismissedBy: uid, readBy: uid } });
+  }
+  broadcastNotificationSync(uid, "notification:dismissed", { id: req.params.id });
+  res.json({ ok: true });
+});
+
+app.delete("/api/notifications", requireAuth, async (req, res) => {
+  const uid = String(req.user.id);
+  await Notification.deleteMany({ recipientRole: "customer", recipientId: req.user.id });
+  await Notification.updateMany(
+    {
+      $or: req.user.role === "admin" ? [{ recipientRole: "all" }, { recipientRole: "admin" }] : [{ recipientRole: "all" }]
+    },
+    { $addToSet: { dismissedBy: uid, readBy: uid } }
+  );
+  broadcastNotificationSync(uid, "notification:cleared", {});
+  res.json({ ok: true });
+});
+
+// =============================================================
 // PRICE DROP & BACK-IN-STOCK ALERTS
 // =============================================================
 app.post("/api/alerts", aiLimiter, async (req, res) => {
@@ -1916,6 +2282,17 @@ app.post("/api/alerts", aiLimiter, async (req, res) => {
     targetPrice: targetPrice || (alertType === "price_drop" ? Math.round(prod.price * 0.9) : null),
     originalPriceAtSignup: prod.price
   });
+
+  if (req.user?.id) {
+    createNotification({
+      recipientId: req.user.id,
+      type: "alert",
+      title: alertType === "price_drop" ? "Price-Drop Alert Active" : "Back-in-Stock Alert Active",
+      message: `We'll alert you right here & by email when ${prod.name} ${alertType === "price_drop" ? `drops to ₹${created.targetPrice.toLocaleString("en-IN")}` : "is restocked"}.`,
+      linkView: "profile",
+      meta: { productId: prod.code }
+    });
+  }
 
   res.status(201).json({
     ok: true,

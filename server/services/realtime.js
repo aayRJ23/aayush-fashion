@@ -205,6 +205,24 @@ function broadcastToUser(userId, event, payload) {
   }
 }
 
+function broadcastNotification(notification) {
+  if (!ioInstance || !notification) return;
+  const payload = { notification };
+  if (notification.recipientRole === "all") {
+    ioInstance.to("global").emit("notification:new", payload);
+  } else if (notification.recipientRole === "admin") {
+    ioInstance.to("admin").emit("notification:new", payload);
+  } else if (notification.recipientId) {
+    ioInstance.to(`user:${String(notification.recipientId)}`).emit("notification:new", payload);
+  }
+}
+
+function broadcastNotificationSync(userId, event, payload = {}) {
+  if (ioInstance && userId) {
+    ioInstance.to(`user:${String(userId)}`).emit(event, payload);
+  }
+}
+
 module.exports = {
   initSocketIO,
   getIO,
@@ -217,5 +235,7 @@ module.exports = {
   broadcastStockUpdate,
   broadcastReviewCreated,
   broadcastPromosChanged,
-  broadcastToUser
+  broadcastToUser,
+  broadcastNotification,
+  broadcastNotificationSync
 };

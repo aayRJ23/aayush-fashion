@@ -78,6 +78,10 @@ export default function App() {
   const [recs, setRecs] = useState({ recentlyViewed: [], forYou: [] });
   const [globalRevSummary, setGlobalRevSummary] = useState(null);
   const [onlineCount, setOnlineCount] = useState(0);
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [notifPulseKey, setNotifPulseKey] = useState(0);
   const [promoCode, setPromoCode] = useState(() => localStorage.getItem("aayush_promo_v2") || "");
   const [promoRate, setPromoRate] = useState(0);
 
@@ -104,6 +108,89 @@ export default function App() {
     }, 2800);
   }, []);
 
+  const playNotifChime = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [880, 1318.5].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + i * 0.085);
+        gain.gain.setValueAtTime(0.0001, now + i * 0.085);
+        gain.gain.exponentialRampToValueAtTime(0.035, now + i * 0.085 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.085 + 0.34);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.085);
+        osc.stop(now + i * 0.085 + 0.36);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 700);
+    } catch {
+      // silently ignore autoplay blocks
+    }
+  }, []);
+
+  const fetchNotifications = useCallback(async () => {
+    if (!getToken()) {
+      setNotifications([]);
+      setUnreadNotifCount(0);
+      return;
+    }
+    try {
+      const d = await apiRequest("/api/notifications");
+      setNotifications(d.notifications || []);
+      setUnreadNotifCount(d.unreadCount || 0);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user) fetchNotifications();
+    else {
+      setNotifications([]);
+      setUnreadNotifCount(0);
+    }
+  }, [user?.id, fetchNotifications]);
+
+  const handleMarkNotifRead = useCallback(async (id) => {
+    setNotifications((prev) => {
+      const target = prev.find((n) => n.id === id);
+      if (target && !target.read) {
+        setUnreadNotifCount((c) => Math.max(0, c - 1));
+      }
+      return prev.map((n) => (n.id === id ? { ...n, read: true } : n));
+    });
+    apiRequest(`/api/notifications/${id}/read`, { method: "PATCH" }).catch(() => {});
+  }, []);
+
+  const handleMarkAllNotifRead = useCallback(async () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUnreadNotifCount(0);
+    apiRequest("/api/notifications/read-all", { method: "POST" }).catch(() => {});
+  }, []);
+
+  const handleDismissNotif = useCallback(async (id) => {
+    setNotifications((prev) => {
+      const target = prev.find((n) => n.id === id);
+      if (target && !target.read) {
+        setUnreadNotifCount((c) => Math.max(0, c - 1));
+      }
+      return prev.filter((n) => n.id !== id);
+    });
+    apiRequest(`/api/notifications/${id}`, { method: "DELETE" }).catch(() => {});
+  }, []);
+
+  const handleClearNotifs = useCallback(async () => {
+    setNotifications([]);
+    setUnreadNotifCount(0);
+    apiRequest("/api/notifications", { method: "DELETE" }).catch(() => {});
+    showToast("Notifications cleared");
+  }, [showToast]);
+
   const { listening: voiceSearching, toggleVoice: toggleVoiceSearch } = useVoiceInput({
     onResult: (transcript) => {
       setSemanticMode(true);
@@ -123,55 +210,6 @@ export default function App() {
       })
       .catch(() => {});
   }, [user?.id]);
-
-  // Real-time Socket.IO connection across storefront, stock, reviews, wishlist & rewards
-  useEffect(() => {
-    const socket = refreshSocketAuth();
-
-    const onPresence = (data) => setOnlineCount(data?.online || 0);
-    const onStock = ({ items = [] }) => {
-      if (!items.length) return;
-      const map = new Map(items.map((x) => [x.id, x.stock]));
-      const patch = (list) => list.map((p) => (map.has(p.id) ? { ...p, stock: map.get(p.id) } : p));
-      setAllProducts(patch);
-      setCatalog(patch);
-      setQuickProduct((prev) => (prev && map.has(prev.id) ? { ...prev, stock: map.get(prev.id) } : prev));
-    };
-    const onCatalog = () => {
-      loadStorefront().catch(() => {});
-      fetchCatalog().catch(() => {});
-    };
-    const onReview = ({ review }) => {
-      if (!review) return;
-      setReviews((prev) => (prev.some((r) => r.id === review.id) ? prev : [review, ...prev]));
-    };
-    const onWishlist = ({ items }) => {
-      if (Array.isArray(items)) setWishlist(items);
-    };
-    const onRewards = ({ rewardsPoints, rewardsHistory }) => {
-      setUser((prev) =>
-        prev
-          ? { ...prev, rewardsPoints, rewardsHistory: rewardsHistory || prev.rewardsHistory }
-          : prev
-      );
-    };
-
-    socket.on("presence:count", onPresence);
-    socket.on("catalog:stock_updated", onStock);
-    socket.on("catalog:changed", onCatalog);
-    socket.on("review:created", onReview);
-    socket.on("wishlist:updated", onWishlist);
-    socket.on("rewards:updated", onRewards);
-
-    return () => {
-      socket.off("presence:count", onPresence);
-      socket.off("catalog:stock_updated", onStock);
-      socket.off("catalog:changed", onCatalog);
-      socket.off("review:created", onReview);
-      socket.off("wishlist:updated", onWishlist);
-      socket.off("rewards:updated", onRewards);
-    };
-  }, [user?.id, loadStorefront, fetchCatalog]);
 
   // Debounced abandoned-cart cloud sync for signed-in users
   useEffect(() => {
@@ -291,6 +329,121 @@ export default function App() {
     const timer = setTimeout(fetchCatalog, 160);
     return () => clearTimeout(timer);
   }, [fetchCatalog]);
+
+  // Real-time Socket.IO connection across storefront, stock, reviews, wishlist, rewards & notifications
+  useEffect(() => {
+    const socket = refreshSocketAuth();
+    setSocketConnected(Boolean(socket.connected));
+
+    const onConnect = () => setSocketConnected(true);
+    const onDisconnect = () => setSocketConnected(false);
+    const onPresence = (data) => setOnlineCount(data?.online || 0);
+    const onStock = ({ items = [] }) => {
+      if (!items.length) return;
+      const map = new Map(items.map((x) => [x.id, x.stock]));
+      const patch = (list) => list.map((p) => (map.has(p.id) ? { ...p, stock: map.get(p.id) } : p));
+      setAllProducts(patch);
+      setCatalog(patch);
+      setQuickProduct((prev) => (prev && map.has(prev.id) ? { ...prev, stock: map.get(prev.id) } : prev));
+    };
+    const onCatalog = () => {
+      loadStorefront().catch(() => {});
+      fetchCatalog().catch(() => {});
+    };
+    const onReview = ({ review }) => {
+      if (!review) return;
+      setReviews((prev) => (prev.some((r) => r.id === review.id) ? prev : [review, ...prev]));
+    };
+    const onWishlist = ({ items }) => {
+      if (Array.isArray(items)) setWishlist(items);
+    };
+    const onRewards = ({ rewardsPoints, rewardsHistory }) => {
+      setUser((prev) =>
+        prev
+          ? { ...prev, rewardsPoints, rewardsHistory: rewardsHistory || prev.rewardsHistory }
+          : prev
+      );
+    };
+    const onNotificationNew = ({ notification }) => {
+      if (!notification) return;
+      if (getToken()) {
+        setNotifications((prev) =>
+          prev.some((n) => n.id === notification.id) ? prev : [notification, ...prev].slice(0, 40)
+        );
+        setUnreadNotifCount((c) => c + 1);
+        setNotifPulseKey((k) => k + 1);
+        playNotifChime();
+      }
+      showToast(`${notification.title} — ${notification.message}`);
+      if (
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        window.Notification.permission === "granted" &&
+        document.hidden
+      ) {
+        try {
+          new window.Notification(notification.title, {
+            body: notification.message,
+            icon: "/icons/icon-192.png"
+          });
+        } catch {}
+      }
+    };
+    const onNotificationRead = ({ id }) => {
+      if (!id) return;
+      setNotifications((prev) => {
+        const target = prev.find((n) => n.id === id);
+        if (target && !target.read) setUnreadNotifCount((c) => Math.max(0, c - 1));
+        return prev.map((n) => (n.id === id ? { ...n, read: true } : n));
+      });
+    };
+    const onNotificationReadAll = () => {
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      setUnreadNotifCount(0);
+    };
+    const onNotificationDismissed = ({ id }) => {
+      if (!id) return;
+      setNotifications((prev) => {
+        const target = prev.find((n) => n.id === id);
+        if (target && !target.read) setUnreadNotifCount((c) => Math.max(0, c - 1));
+        return prev.filter((n) => n.id !== id);
+      });
+    };
+    const onNotificationCleared = () => {
+      setNotifications([]);
+      setUnreadNotifCount(0);
+    };
+
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    socket.on("presence:count", onPresence);
+    socket.on("catalog:stock_updated", onStock);
+    socket.on("catalog:changed", onCatalog);
+    socket.on("review:created", onReview);
+    socket.on("wishlist:updated", onWishlist);
+    socket.on("rewards:updated", onRewards);
+    socket.on("notification:new", onNotificationNew);
+    socket.on("notification:read", onNotificationRead);
+    socket.on("notification:read_all", onNotificationReadAll);
+    socket.on("notification:dismissed", onNotificationDismissed);
+    socket.on("notification:cleared", onNotificationCleared);
+
+    return () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+      socket.off("presence:count", onPresence);
+      socket.off("catalog:stock_updated", onStock);
+      socket.off("catalog:changed", onCatalog);
+      socket.off("review:created", onReview);
+      socket.off("wishlist:updated", onWishlist);
+      socket.off("rewards:updated", onRewards);
+      socket.off("notification:new", onNotificationNew);
+      socket.off("notification:read", onNotificationRead);
+      socket.off("notification:read_all", onNotificationReadAll);
+      socket.off("notification:dismissed", onNotificationDismissed);
+      socket.off("notification:cleared", onNotificationCleared);
+    };
+  }, [user?.id, loadStorefront, fetchCatalog, playNotifChime, showToast]);
 
   const navigateView = useCallback((nextView) => {
     setView(nextView);
@@ -505,6 +658,8 @@ export default function App() {
           setUser(null);
           setCart([]);
           setWishlist([]);
+          setNotifications([]);
+          setUnreadNotifCount(0);
           try {
             localStorage.removeItem("aayush_cart_v2");
             localStorage.removeItem("aayush_wishlist_v2");
@@ -512,6 +667,50 @@ export default function App() {
           if (view === "admin" || view === "profile") setView("home");
           showToast("Signed out cleanly");
         }}
+        notifications={notifications}
+        unreadNotifCount={unreadNotifCount}
+        notifPulseKey={notifPulseKey}
+        socketConnected={socketConnected}
+        onOpenGuestNotifications={() => {
+          showToast("Sign in to view your real-time notifications & order alerts.");
+          setAuthOpen(true);
+        }}
+        onMarkNotifRead={handleMarkNotifRead}
+        onMarkAllNotifRead={handleMarkAllNotifRead}
+        onDismissNotif={handleDismissNotif}
+        onClearNotifs={handleClearNotifs}
+        onSelectNotification={(n) => {
+          if (n.type === "cart") {
+            setCartOpen(true);
+            return;
+          }
+          if (n.meta?.promoCode) {
+            handleApplyPromo(n.meta.promoCode);
+          }
+          if (n.linkView === "orders") {
+            navigateView("orders");
+          } else if (n.linkView === "admin" && user?.role === "admin") {
+            navigateView("admin");
+          } else if (n.linkView === "profile") {
+            navigateView("profile");
+          } else if (n.linkView === "offers") {
+            navigateView("home");
+            setTimeout(() => document.getElementById("offers")?.scrollIntoView({ behavior: "smooth" }), 140);
+          } else if (n.linkView === "reviews") {
+            navigateView("home");
+            setTimeout(() => document.getElementById("reviews")?.scrollIntoView({ behavior: "smooth" }), 140);
+          } else if (n.linkView === "catalog") {
+            navigateView("home");
+            if (n.meta?.productId) {
+              const found = allProducts.find((p) => p.id === n.meta.productId);
+              if (found) openQuickView(found);
+            }
+            setTimeout(() => document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" }), 140);
+          } else {
+            navigateView("home");
+          }
+        }}
+        showToast={showToast}
       />
 
       <main>

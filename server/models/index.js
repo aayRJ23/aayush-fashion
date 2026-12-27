@@ -247,6 +247,36 @@ const auditLogSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+const notificationSchema = new mongoose.Schema(
+  {
+    recipientId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    recipientRole: {
+      type: String,
+      enum: ["customer", "admin", "all"],
+      default: "customer",
+      index: true
+    },
+    type: {
+      type: String,
+      enum: ["order", "status", "return", "promo", "drop", "alert", "rewards", "review", "security", "cart", "system"],
+      default: "system"
+    },
+    title: { type: String, required: true, trim: true, maxlength: 120 },
+    message: { type: String, required: true, trim: true, maxlength: 300 },
+    linkView: {
+      type: String,
+      enum: ["home", "orders", "profile", "admin", "offers", "catalog", "reviews"],
+      default: "home"
+    },
+    meta: { type: mongoose.Schema.Types.Mixed, default: {} },
+    readBy: { type: [String], default: [] },
+    dismissedBy: { type: [String], default: [] },
+    createdAt: { type: Date, default: Date.now, expires: 60 * 60 * 24 * 30 }
+  },
+  { versionKey: false }
+);
+notificationSchema.index({ createdAt: -1 });
+
 module.exports = {
   User: mongoose.model("User", userSchema),
   Product: mongoose.model("Product", productSchema),
@@ -257,5 +287,6 @@ module.exports = {
   PriceStockAlert: mongoose.model("PriceStockAlert", alertSchema),
   IdempotencyKey: mongoose.model("IdempotencyKey", idempotencySchema),
   OtpCode: mongoose.model("OtpCode", otpSchema),
-  AdminAuditLog: mongoose.model("AdminAuditLog", auditLogSchema)
+  AdminAuditLog: mongoose.model("AdminAuditLog", auditLogSchema),
+  Notification: mongoose.model("Notification", notificationSchema)
 };
