@@ -15,6 +15,7 @@ import {
   CheckCircle2
 } from "lucide-react";
 import { apiRequest, getToken, setToken } from "./api";
+import { getSocket, refreshSocketAuth } from "./socket";
 import Navbar from "./components/Navbar";
 import HeroSlider from "./components/HeroSlider";
 import ProductCard from "./components/ProductCard";
@@ -76,6 +77,7 @@ export default function App() {
   const [recentIds, setRecentIds] = useState(() => readStore("aayush_recent_v2", []));
   const [recs, setRecs] = useState({ recentlyViewed: [], forYou: [] });
   const [globalRevSummary, setGlobalRevSummary] = useState(null);
+  const [onlineCount, setOnlineCount] = useState(0);
   const [promoCode, setPromoCode] = useState(() => localStorage.getItem("aayush_promo_v2") || "");
   const [promoRate, setPromoRate] = useState(0);
 
@@ -121,6 +123,55 @@ export default function App() {
       })
       .catch(() => {});
   }, [user?.id]);
+
+  // Real-time Socket.IO connection across storefront, stock, reviews, wishlist & rewards
+  useEffect(() => {
+    const socket = refreshSocketAuth();
+
+    const onPresence = (data) => setOnlineCount(data?.online || 0);
+    const onStock = ({ items = [] }) => {
+      if (!items.length) return;
+      const map = new Map(items.map((x) => [x.id, x.stock]));
+      const patch = (list) => list.map((p) => (map.has(p.id) ? { ...p, stock: map.get(p.id) } : p));
+      setAllProducts(patch);
+      setCatalog(patch);
+      setQuickProduct((prev) => (prev && map.has(prev.id) ? { ...prev, stock: map.get(prev.id) } : prev));
+    };
+    const onCatalog = () => {
+      loadStorefront().catch(() => {});
+      fetchCatalog().catch(() => {});
+    };
+    const onReview = ({ review }) => {
+      if (!review) return;
+      setReviews((prev) => (prev.some((r) => r.id === review.id) ? prev : [review, ...prev]));
+    };
+    const onWishlist = ({ items }) => {
+      if (Array.isArray(items)) setWishlist(items);
+    };
+    const onRewards = ({ rewardsPoints, rewardsHistory }) => {
+      setUser((prev) =>
+        prev
+          ? { ...prev, rewardsPoints, rewardsHistory: rewardsHistory || prev.rewardsHistory }
+          : prev
+      );
+    };
+
+    socket.on("presence:count", onPresence);
+    socket.on("catalog:stock_updated", onStock);
+    socket.on("catalog:changed", onCatalog);
+    socket.on("review:created", onReview);
+    socket.on("wishlist:updated", onWishlist);
+    socket.on("rewards:updated", onRewards);
+
+    return () => {
+      socket.off("presence:count", onPresence);
+      socket.off("catalog:stock_updated", onStock);
+      socket.off("catalog:changed", onCatalog);
+      socket.off("review:created", onReview);
+      socket.off("wishlist:updated", onWishlist);
+      socket.off("rewards:updated", onRewards);
+    };
+  }, [user?.id, loadStorefront, fetchCatalog]);
 
   // Debounced abandoned-cart cloud sync for signed-in users
   useEffect(() => {
@@ -1091,7 +1142,10 @@ export default function App() {
         </div>
         <div className="container footer-bottom">
           <p>&copy; 2026 Aayush Fashion. All rights reserved.</p>
-          <p className="demo-pill">Complimentary Express Shipping Over &#8377;2,999 &bull; 14-Day Returns</p>
+          <p className="demo-pill">
+            Complimentary Express Shipping Over &#8377;2,999 &bull; 14-Day Returns
+            {onlineCount > 1 ? ` · ${onlineCount} shopping now` : ""}
+          </p>
         </div>
       </footer>
 

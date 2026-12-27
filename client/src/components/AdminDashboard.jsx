@@ -27,6 +27,7 @@ import {
   ShoppingCart
 } from "lucide-react";
 import { apiRequest, formatINR, getToken } from "../api";
+import { getSocket } from "../socket";
 import Spinner from "./Spinner";
 
 const ORDER_STATUSES = ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"];
@@ -107,6 +108,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
   const [dateRange, setDateRange] = useState("all");
   const [auditLogs, setAuditLogs] = useState([]);
   const [abandonedCarts, setAbandonedCarts] = useState([]);
+  const [onlineShoppers, setOnlineShoppers] = useState(1);
 
   // Filters
   const [orderSearch, setOrderSearch] = useState("");
@@ -162,26 +164,61 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
     loadAll();
   }, [loadAll]);
 
-  // Real-time SSE listener so Admin Studio auto-updates on new orders / alerts
+  // Real-time Socket.IO admin stream: live orders, returns, alerts, reviews, audit log & presence
   useEffect(() => {
-    const token = getToken();
-    if (!token) return;
-    const source = new EventSource(`/api/events/orders?token=${encodeURIComponent(token)}`);
-    source.addEventListener("order_created", (ev) => {
-      try {
-        const d = JSON.parse(ev.data);
-        showToast(`New order received: #${d.orderCode} (${formatINR(d.total)})`);
-        loadAll();
-      } catch {}
-    });
-    source.addEventListener("alerts_triggered", (ev) => {
-      try {
-        const d = JSON.parse(ev.data);
-        showToast(d.message || "Customer alert triggered!");
-        loadAll();
-      } catch {}
-    });
-    return () => source.close();
+    const socket = getSocket();
+
+    const onOrderCreated = (d) => {
+      if (d?.order) {
+        setOrders((prev) => (prev.some((o) => o.orderCode === d.orderCode) ? prev : [d.order, ...prev]));
+      }
+      showToast(`New order received: #${d.orderCode} (${formatINR(d.total)})`);
+      loadAll();
+    };
+    const onOrderUpdated = (d) => {
+      if (d?.order) {
+        setOrders((prev) => prev.map((o) => (o.orderCode === d.orderCode ? d.order : o)));
+      }
+    };
+    const onReturnReq = (d) => {
+      showToast(d?.message || "New return/exchange request!");
+      loadAll();
+    };
+    const onAlertsTriggered = (d) => {
+      showToast(d?.message || "Customer alert triggered!");
+      loadAll();
+    };
+    const onAudit = (d) => {
+      if (d?.log) {
+        setAuditLogs((prev) => (prev.some((l) => l.id === d.log.id) ? prev : [d.log, ...prev]));
+      }
+    };
+    const onReview = (d) => {
+      if (d?.review) {
+        setReviews((prev) => (prev.some((r) => r.id === d.review.id) ? prev : [d.review, ...prev]));
+      }
+    };
+    const onPresence = (d) => {
+      if (typeof d?.online === "number") setOnlineShoppers(d.online);
+    };
+
+    socket.on("order:created", onOrderCreated);
+    socket.on("order:updated", onOrderUpdated);
+    socket.on("admin:return_requested", onReturnReq);
+    socket.on("admin:alerts_triggered", onAlertsTriggered);
+    socket.on("admin:audit_logged", onAudit);
+    socket.on("admin:review_created", onReview);
+    socket.on("presence:count", onPresence);
+
+    return () => {
+      socket.off("order:created", onOrderCreated);
+      socket.off("order:updated", onOrderUpdated);
+      socket.off("admin:return_requested", onReturnReq);
+      socket.off("admin:alerts_triggered", onAlertsTriggered);
+      socket.off("admin:audit_logged", onAudit);
+      socket.off("admin:review_created", onReview);
+      socket.off("presence:count", onPresence);
+    };
   }, [loadAll, showToast]);
 
   const launchSuggestedCampaign = async () => {
@@ -586,9 +623,11 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                   <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
                     <Bell size={14} color="var(--accent)" />
                     <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                      {alerts.filter((a) => !a.notified).length} active price/stock alert(s) &middot;{" "}
-                      {alerts.filter((a) => a.notified).length} triggered &middot;{" "}
-                      {copilot.liveSSEClients || 0} active shopper session(s)
+                      {onlineShoppers} live online now
+                      {" · "}
+                      {alerts.filter((a) => !a.notified).length} active price/stock alert(s)
+                      {" · "}
+                      {alerts.filter((a) => a.notified).length} triggered
                     </span>
                   </div>
                   {copilot.suggestedCampaign && (

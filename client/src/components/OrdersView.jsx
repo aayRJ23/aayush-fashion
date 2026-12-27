@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { PackageCheck, Search, ArrowLeft, Radio, FileText } from "lucide-react";
 import { apiRequest, formatINR, getToken } from "../api";
+import { getSocket } from "../socket";
 import { InvoiceModal } from "./AIFeatures";
 import Spinner from "./Spinner";
 
@@ -67,48 +68,50 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
       .finally(() => setLoading(false));
   }, [user]);
 
-  // Real-time Server-Sent Events (SSE) subscription for live status updates
+  // Real-time Socket.IO subscription (instant sub-second order status updates)
   useEffect(() => {
-    const token = getToken();
-    const qs = new URLSearchParams();
-    if (tracked?.orderCode) qs.set("orderCode", tracked.orderCode);
-    if (token) qs.set("token", token);
-    const source = new EventSource(`/api/events/orders?${qs.toString()}`);
+    const socket = getSocket();
+    const syncConnected = () => setLiveConnected(socket.connected);
+    syncConnected();
 
-    source.addEventListener("connected", () => setLiveConnected(true));
-    source.addEventListener("order_updated", (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
+    if (tracked?.orderCode) {
+      socket.emit("order:subscribe", tracked.orderCode);
+    }
+
+    const onUpdated = (data) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderCode === data.orderCode
+            ? { ...(data.order || o), status: data.status || o.status, paymentStatus: data.paymentStatus || o.paymentStatus }
+            : o
+        )
+      );
+      setTracked((prev) =>
+        prev && prev.orderCode === data.orderCode
+          ? { ...prev, status: data.status || prev.status, paymentStatus: data.paymentStatus || prev.paymentStatus }
+          : prev
+      );
+      if (showToast) showToast(`Live update: #${data.orderCode} is now ${data.status}`);
+    };
+    const onCreated = (data) => {
+      if (data.order && user) {
         setOrders((prev) =>
-          prev.map((o) =>
-            o.orderCode === data.orderCode
-              ? { ...o, status: data.status || o.status, paymentStatus: data.paymentStatus || o.paymentStatus }
-              : o
-          )
+          prev.some((o) => o.orderCode === data.orderCode) ? prev : [data.order, ...prev]
         );
-        setTracked((prev) =>
-          prev && prev.orderCode === data.orderCode
-            ? { ...prev, status: data.status || prev.status, paymentStatus: data.paymentStatus || prev.paymentStatus }
-            : prev
-        );
-        if (showToast) showToast(`Live update: #${data.orderCode} is now ${data.status}`);
-      } catch {}
-    });
-    source.addEventListener("order_created", (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.order && user) {
-          setOrders((prev) =>
-            prev.some((o) => o.orderCode === data.orderCode) ? prev : [data.order, ...prev]
-          );
-        }
-      } catch {}
-    });
-    source.onerror = () => setLiveConnected(false);
+      }
+    };
+
+    socket.on("connect", syncConnected);
+    socket.on("disconnect", syncConnected);
+    socket.on("order:updated", onUpdated);
+    socket.on("order:created", onCreated);
 
     return () => {
-      source.close();
-      setLiveConnected(false);
+      if (tracked?.orderCode) socket.emit("order:unsubscribe", tracked.orderCode);
+      socket.off("connect", syncConnected);
+      socket.off("disconnect", syncConnected);
+      socket.off("order:updated", onUpdated);
+      socket.off("order:created", onCreated);
     };
   }, [tracked?.orderCode, user, showToast]);
 

@@ -2,6 +2,7 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const express = require("express");
+const http = require("http");
 const cors = require("cors");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -55,9 +56,15 @@ const {
   validateSizeRecommendInput
 } = require("./middleware/security");
 const {
+  initSocketIO,
   registerSSE,
   broadcastOrderEvent,
   broadcastAdminAlert,
+  broadcastCatalogChanged,
+  broadcastStockUpdate,
+  broadcastReviewCreated,
+  broadcastPromosChanged,
+  broadcastToUser,
   getSSEClientCount
 } = require("./services/realtime");
 const {
@@ -195,22 +202,40 @@ async function prepareOrderInput(body, authUser = null, forcedMethod = null) {
 }
 
 async function restoreOrderStock(orderItems) {
+  const changes = [];
   for (const item of orderItems || []) {
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    await Product.updateOne({ code: item.productId }, { $inc: { stock: qty } });
+    const updated = await Product.findOneAndUpdate(
+      { code: item.productId },
+      { $inc: { stock: qty } },
+      { new: true }
+    );
+    if (updated) changes.push({ id: updated.code, stock: updated.stock });
   }
+  broadcastStockUpdate(changes);
 }
 
 async function logAdminAction(req, action, target = "", details = "") {
   try {
     if (!req?.user) return;
-    await AdminAuditLog.create({
+    const entry = await AdminAuditLog.create({
       adminId: req.user.id,
       adminEmail: req.user.email,
       adminName: req.user.name,
       action,
       target: String(target || "").slice(0, 120),
       details: String(details || "").slice(0, 260)
+    });
+    broadcastAdminAlert("audit_logged", {
+      log: {
+        id: String(entry._id),
+        adminEmail: entry.adminEmail,
+        adminName: entry.adminName,
+        action: entry.action,
+        target: entry.target,
+        details: entry.details,
+        createdAt: entry.createdAt ? new Date(entry.createdAt).toLocaleString("en-IN") : ""
+      }
     });
   } catch {
     // never fail primary action due to audit write
@@ -244,11 +269,16 @@ async function applyOrderRewards(userId, order) {
   user.cartUpdatedAt = null;
   if (user.rewardsHistory.length > 30) user.rewardsHistory = user.rewardsHistory.slice(0, 30);
   await user.save();
+  broadcastToUser(userId, "rewards:updated", {
+    rewardsPoints: user.rewardsPoints,
+    rewardsHistory: user.rewardsHistory.slice(0, 12)
+  });
 }
 
 // Atomic conditional stock decrement with rollback on partial failure
 async function decrementOrderStock(orderItems) {
   const decremented = [];
+  const changes = [];
   for (const item of orderItems || []) {
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
     const updated = await Product.findOneAndUpdate(
@@ -264,7 +294,9 @@ async function decrementOrderStock(orderItems) {
       return { ok: false, failedProductId: item.productId, failedName: item.name };
     }
     decremented.push({ code: item.productId, qty });
+    changes.push({ id: updated.code, stock: updated.stock });
   }
+  broadcastStockUpdate(changes);
   return { ok: true };
 }
 
@@ -863,7 +895,9 @@ app.post("/api/reviews", requireAuth, async (req, res) => {
     quote,
     verifiedPurchase: Boolean(hasOrder)
   });
-  res.status(201).json({ review: serializeReview(created) });
+  const serialized = serializeReview(created);
+  broadcastReviewCreated(serialized);
+  res.status(201).json({ review: serialized });
 });
 
 // =============================================================
@@ -889,7 +923,9 @@ app.post("/api/wishlist/toggle", requireAuth, async (req, res) => {
   await user.save();
 
   const docs = await Product.find({ code: { $in: user.wishlist } }).lean();
-  res.json({ saved: !exists, codes: user.wishlist, items: docs.map(serializeProduct) });
+  const items = docs.map(serializeProduct);
+  broadcastToUser(req.user.id, "wishlist:updated", { codes: user.wishlist, items });
+  res.json({ saved: !exists, codes: user.wishlist, items });
 });
 
 app.get("/api/profile/addresses", requireAuth, async (req, res) => {
@@ -1714,6 +1750,8 @@ app.post("/api/admin/promos", requireAdmin, async (req, res) => {
   const exists = await PromoCode.findOne({ code });
   if (exists) return res.status(409).json({ error: "Promo code already exists." });
   const created = await PromoCode.create({ code, discountPercent, label, active: true });
+  await logAdminAction(req, "PROMO_CREATED", code, `${discountPercent}% off — ${label}`);
+  broadcastPromosChanged();
   res.status(201).json({ promo: created });
 });
 
@@ -1727,6 +1765,8 @@ app.patch("/api/admin/promos/:id", requireAdmin, async (req, res) => {
     { new: true }
   ).lean();
   if (!updated) return res.status(404).json({ error: "Promo not found." });
+  await logAdminAction(req, "PROMO_TOGGLED", updated.code, updated.active ? "Activated" : "Paused");
+  broadcastPromosChanged();
   res.json({ promo: updated });
 });
 
@@ -1735,6 +1775,8 @@ app.delete("/api/admin/promos/:id", requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "Invalid promo ID." });
   }
   await PromoCode.deleteOne({ _id: req.params.id });
+  await logAdminAction(req, "PROMO_DELETED", req.params.id, "Removed promo code");
+  broadcastPromosChanged();
   res.json({ ok: true });
 });
 
@@ -1782,7 +1824,9 @@ app.post("/api/admin/products", requireAdmin, async (req, res) => {
     stock: Math.max(0, Math.floor(Number(b.stock) || 20))
   });
   await logAdminAction(req, "PRODUCT_CREATED", created.code, `${created.name} (₹${created.price})`);
-  res.status(201).json({ product: serializeProduct(created) });
+  const serialized = serializeProduct(created);
+  broadcastCatalogChanged("created", serialized);
+  res.status(201).json({ product: serialized });
 });
 
 app.put("/api/admin/products/:id", requireAdmin, async (req, res) => {
@@ -1804,13 +1848,17 @@ app.put("/api/admin/products/:id", requireAdmin, async (req, res) => {
   await existing.save();
   const alertsTriggered = await checkAndTriggerAlerts(existing, oldPrice, oldStock);
   await logAdminAction(req, "PRODUCT_UPDATED", existing.code, `${existing.name} (₹${existing.price}, stock ${existing.stock})`);
-  res.json({ product: serializeProduct(existing), alertsTriggered });
+  const serialized = serializeProduct(existing);
+  broadcastCatalogChanged("updated", serialized);
+  broadcastStockUpdate([{ id: existing.code, stock: existing.stock }]);
+  res.json({ product: serialized, alertsTriggered });
 });
 
 app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
   const del = await Product.deleteOne({ code: req.params.id });
   if (del.deletedCount === 0) return res.status(404).json({ error: "Product not found." });
   await logAdminAction(req, "PRODUCT_DELETED", req.params.id, "Removed from catalog");
+  broadcastCatalogChanged("deleted", { id: req.params.id });
   res.json({ ok: true });
 });
 
@@ -2069,8 +2117,10 @@ if (fs.existsSync(CLIENT_DIST)) {
 connectDB()
   .then(() => {
     const HOST = process.env.HOST || "0.0.0.0";
-    app.listen(PORT, HOST, () => {
-      console.log(`Aayush Fashion API & App running at http://127.0.0.1:${PORT} (bind ${HOST}, MongoDB Atlas)`);
+    const httpServer = http.createServer(app);
+    initSocketIO(httpServer, { verifyToken });
+    httpServer.listen(PORT, HOST, () => {
+      console.log(`Aayush Fashion API, Socket.IO & App running at http://127.0.0.1:${PORT} (bind ${HOST}, MongoDB Atlas)`);
     });
   })
   .catch((err) => {
