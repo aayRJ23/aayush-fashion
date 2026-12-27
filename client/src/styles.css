@@ -3021,18 +3021,25 @@ a { color: inherit; text-decoration: none; }
 .invoice-card {
   padding: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
 }
 .invoice-sheet {
-  padding: 1.8rem;
+  padding: 1.35rem 1.65rem;
   background: var(--surface);
   color: var(--text);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 .invoice-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 1rem;
-  padding-bottom: 1rem;
+  padding-bottom: 0.9rem;
+  padding-right: 3.6rem;
   border-bottom: 2px solid var(--accent);
 }
 .invoice-brand {
@@ -3061,7 +3068,7 @@ a { color: inherit; text-decoration: none; }
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
-  padding: 1.1rem 0;
+  padding: 0.9rem 0;
   border-bottom: 1px solid var(--border);
   font-size: 0.82rem;
 }
@@ -3132,9 +3139,10 @@ a { color: inherit; text-decoration: none; }
   display: flex;
   justify-content: flex-end;
   gap: 0.65rem;
-  padding: 1rem 1.8rem;
+  padding: 0.85rem 1.65rem;
   background: var(--surface-soft);
   border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 @media print {
@@ -3159,6 +3167,11 @@ a { color: inherit; text-decoration: none; }
     border: none !important;
     max-width: 100% !important;
     width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .invoice-sheet {
+    overflow: visible !important;
   }
 }
 

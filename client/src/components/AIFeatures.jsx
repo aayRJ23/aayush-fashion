@@ -490,6 +490,12 @@ export function InvoiceModal({ order, onClose }) {
                   <span>GST (CGST 6% + SGST 6%)</span>
                   <span>{formatINR(gstAmount)}</span>
                 </div>
+                {order.flashDiscount > 0 && (
+                  <div className="total-row discount-row">
+                    <span>Flash Drop Discount</span>
+                    <span>-{formatINR(order.flashDiscount)}</span>
+                  </div>
+                )}
                 {order.discount > 0 && (
                   <div className="total-row discount-row">
                     <span>Promo Discount ({order.promoCode})</span>
@@ -500,6 +506,18 @@ export function InvoiceModal({ order, onClose }) {
                   <div className="total-row discount-row">
                     <span>Rewards Redeemed</span>
                     <span>-{formatINR(order.pointsRedeemed)}</span>
+                  </div>
+                )}
+                {order.giftWrapFee > 0 && (
+                  <div className="total-row">
+                    <span>Luxury Gift Wrap</span>
+                    <span>{formatINR(order.giftWrapFee)}</span>
+                  </div>
+                )}
+                {order.giftCardDiscount > 0 && (
+                  <div className="total-row discount-row">
+                    <span>Gift Card ({order.giftCardCode})</span>
+                    <span>-{formatINR(order.giftCardDiscount)}</span>
                   </div>
                 )}
                 <div className="total-row">
