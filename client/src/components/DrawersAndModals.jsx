@@ -294,7 +294,8 @@ export function QuickViewModal({
   onToggleWishlist,
   onAddToCart,
   onAddBundle,
-  user
+  user,
+  onRequireAuth
 }) {
   const [size, setSize] = useState(product?.sizes?.[0] || "One Size");
   const [showSizeAI, setShowSizeAI] = useState(false);
@@ -530,7 +531,17 @@ export function QuickViewModal({
                     <button type="button" className="btn btn-outline btn-sm" onClick={loadOutfitAI} disabled={loadingOutfit}>
                       <Sparkles size={13} /> {loadingOutfit ? "Styling..." : "Style This With AI"}
                     </button>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowAlertBox((v) => !v)}>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => {
+                        if (!user && onRequireAuth) {
+                          onRequireAuth("Please sign in to set price-drop or restock alerts.");
+                          return;
+                        }
+                        setShowAlertBox((v) => !v);
+                      }}
+                    >
                       <Bell size={13} /> {(product.stock ?? 1) === 0 ? "Notify Restock" : "Price Drop Alert"}
                     </button>
                   </div>
@@ -993,6 +1004,14 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                   Fill Admin User
                 </button>
               </div>
+              <button
+                type="button"
+                className="btn-text"
+                style={{ display: "block", margin: "0.8rem auto 0", fontSize: "0.8rem", color: "var(--text-muted)" }}
+                onClick={onClose}
+              >
+                Continue browsing as Guest &rarr;
+              </button>
             </motion.div>
           </div>
         </>

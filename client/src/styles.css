@@ -3491,3 +3491,56 @@ a { color: inherit; text-decoration: none; }
 .legal-body p {
   color: var(--text-muted);
 }
+
+/* Inline Product Card - / + Quantity Stepper */
+.card-hover-actions.always-show {
+  opacity: 1;
+  transform: translateY(0);
+}
+.card-inline-stepper,
+.mobile-inline-stepper {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--primary);
+  color: var(--primary-text);
+  border-radius: 999px;
+  height: 40px;
+  padding: 0 6px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  box-shadow: var(--shadow-sm);
+}
+.card-inline-stepper button,
+.mobile-inline-stepper button {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--primary-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.card-inline-stepper button:hover,
+.mobile-inline-stepper button:hover {
+  background: var(--accent);
+  color: #fff;
+}
+.card-inline-stepper button:active,
+.mobile-inline-stepper button:active {
+  transform: scale(0.9);
+}
+.mobile-inline-stepper {
+  width: 100%;
+  margin-top: 0.55rem;
+}
+@media (min-width: 769px) {
+  .mobile-inline-stepper {
+    display: none;
+  }
+}

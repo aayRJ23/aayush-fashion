@@ -255,7 +255,24 @@ export default function App() {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
   };
 
+  const getCardCartQty = (product) =>
+    user
+      ? cart
+          .filter((i) => i.product.id === product.id)
+          .reduce((s, i) => s + i.qty, 0)
+      : 0;
+
+  const requireSignedIn = (message) => {
+    if (!user) {
+      showToast(message || "Please sign in to continue.");
+      setAuthOpen(true);
+      return false;
+    }
+    return true;
+  };
+
   const addToCart = (product, size, qty = 1) => {
+    if (!requireSignedIn("Please sign in to add items to your bag.")) return;
     const sz = size || product.sizes?.[0] || "One Size";
     setCart((prev) => {
       const existing = prev.find((i) => i.product.id === product.id && i.size === sz);
@@ -270,14 +287,20 @@ export default function App() {
   };
 
   const updateCartQty = (id, size, delta) => {
-    setCart((prev) =>
-      prev
-        .map((i) => (i.product.id === id && i.size === size ? { ...i, qty: i.qty + delta } : i))
-        .filter((i) => i.qty > 0)
-    );
+    if (!requireSignedIn("Please sign in to manage your shopping bag.")) return;
+    setCart((prev) => {
+      // If product exists with a different size (e.g. added from Quick View), update first matching entry
+      const exactIdx = prev.findIndex((i) => i.product.id === id && i.size === size);
+      const targetIdx = exactIdx !== -1 ? exactIdx : prev.findIndex((i) => i.product.id === id);
+      if (targetIdx === -1) return prev;
+      return prev
+        .map((i, idx) => (idx === targetIdx ? { ...i, qty: i.qty + delta } : i))
+        .filter((i) => i.qty > 0);
+    });
   };
 
   const removeFromCart = (id, size) => {
+    if (!requireSignedIn("Please sign in to manage your shopping bag.")) return;
     setCart((prev) => prev.filter((i) => !(i.product.id === id && i.size === size)));
   };
 
@@ -320,6 +343,7 @@ export default function App() {
   };
 
   const addBundleToCart = (productIds = []) => {
+    if (!requireSignedIn("Please sign in to add a complete look to your bag.")) return;
     const byId = new Map(allProducts.map((p) => [p.id, p]));
     let added = 0;
     for (const id of productIds) {
@@ -386,7 +410,7 @@ export default function App() {
     }
   };
 
-  const cartCount = cart.reduce((s, i) => s + i.qty, 0);
+  const cartCount = user ? cart.reduce((s, i) => s + i.qty, 0) : 0;
   const newArrivals = allProducts.filter((p) => p.isNew).slice(0, 8);
   const offers = allProducts.filter((p) => p.isOffer).slice(0, 8);
 
@@ -407,15 +431,27 @@ export default function App() {
           setTheme(next);
           showToast(next === "dark" ? "Dark editorial mode" : "Light alabaster mode");
         }}
-        wishlistCount={wishlist.length}
+        wishlistCount={user ? wishlist.length : 0}
         cartCount={cartCount}
-        onOpenWishlist={() => setWishOpen(true)}
-        onOpenCart={() => setCartOpen(true)}
+        onOpenWishlist={() => {
+          if (!requireSignedIn("Please sign in to view your Cloud Wishlist.")) return;
+          setWishOpen(true);
+        }}
+        onOpenCart={() => {
+          if (!requireSignedIn("Please sign in to view your Shopping Bag.")) return;
+          setCartOpen(true);
+        }}
         user={user}
         onOpenAuth={() => setAuthOpen(true)}
         onLogout={() => {
           setToken("");
           setUser(null);
+          setCart([]);
+          setWishlist([]);
+          try {
+            localStorage.removeItem("aayush_cart_v2");
+            localStorage.removeItem("aayush_wishlist_v2");
+          } catch {}
           if (view === "admin" || view === "profile") setView("home");
           showToast("Signed out cleanly");
         }}
@@ -553,11 +589,13 @@ export default function App() {
                       key={p.id}
                       product={p}
                       index={i}
-                      wishlisted={wishlist.some((w) => w.id === p.id)}
+                      wishlisted={user ? wishlist.some((w) => w.id === p.id) : false}
                       compared={compareItems.some((c) => c.id === p.id)}
+                      cartQty={getCardCartQty(p)}
                       onToggleCompare={toggleCompare}
                       onToggleWishlist={toggleWishlist}
                       onAddToCart={addToCart}
+                      onUpdateCartQty={updateCartQty}
                       onQuickView={openQuickView}
                     />
                   ))}
@@ -702,10 +740,14 @@ export default function App() {
                         key={p.id}
                         product={p}
                         index={i}
-                        wishlisted={wishlist.some((w) => w.id === p.id)}
+                        wishlisted={user ? wishlist.some((w) => w.id === p.id) : false}
+                        compared={compareItems.some((c) => c.id === p.id)}
+                        cartQty={getCardCartQty(p)}
+                        onToggleCompare={toggleCompare}
                         onToggleWishlist={toggleWishlist}
                         onAddToCart={addToCart}
-                        onQuickView={setQuickProduct}
+                        onUpdateCartQty={updateCartQty}
+                        onQuickView={openQuickView}
                       />
                     ))}
                   </motion.div>
@@ -758,11 +800,13 @@ export default function App() {
                         key={p.id}
                         product={p}
                         index={i}
-                        wishlisted={wishlist.some((w) => w.id === p.id)}
+                        wishlisted={user ? wishlist.some((w) => w.id === p.id) : false}
                         compared={compareItems.some((c) => c.id === p.id)}
+                        cartQty={getCardCartQty(p)}
                         onToggleCompare={toggleCompare}
                         onToggleWishlist={toggleWishlist}
                         onAddToCart={addToCart}
+                        onUpdateCartQty={updateCartQty}
                         onQuickView={openQuickView}
                       />
                     ))}
@@ -789,11 +833,13 @@ export default function App() {
                             key={`rv-${p.id}`}
                             product={p}
                             index={i}
-                            wishlisted={wishlist.some((w) => w.id === p.id)}
+                            wishlisted={user ? wishlist.some((w) => w.id === p.id) : false}
                             compared={compareItems.some((c) => c.id === p.id)}
+                            cartQty={getCardCartQty(p)}
                             onToggleCompare={toggleCompare}
                             onToggleWishlist={toggleWishlist}
                             onAddToCart={addToCart}
+                            onUpdateCartQty={updateCartQty}
                             onQuickView={openQuickView}
                           />
                         ))}
@@ -815,11 +861,13 @@ export default function App() {
                             key={`fy-${p.id}`}
                             product={p}
                             index={i}
-                            wishlisted={wishlist.some((w) => w.id === p.id)}
+                            wishlisted={user ? wishlist.some((w) => w.id === p.id) : false}
                             compared={compareItems.some((c) => c.id === p.id)}
+                            cartQty={getCardCartQty(p)}
                             onToggleCompare={toggleCompare}
                             onToggleWishlist={toggleWishlist}
                             onAddToCart={addToCart}
+                            onUpdateCartQty={updateCartQty}
                             onQuickView={openQuickView}
                           />
                         ))}
@@ -998,10 +1046,24 @@ export default function App() {
                 <button onClick={() => setAuthOpen(true)}>Sign In / Register</button>
               </li>
               <li>
-                <button onClick={() => setCartOpen(true)}>Shopping Bag</button>
+                <button
+                  onClick={() => {
+                    if (!requireSignedIn("Please sign in to view your Shopping Bag.")) return;
+                    setCartOpen(true);
+                  }}
+                >
+                  Shopping Bag
+                </button>
               </li>
               <li>
-                <button onClick={() => setWishOpen(true)}>Saved Wishlist</button>
+                <button
+                  onClick={() => {
+                    if (!requireSignedIn("Please sign in to view your Cloud Wishlist.")) return;
+                    setWishOpen(true);
+                  }}
+                >
+                  Saved Wishlist
+                </button>
               </li>
               <li>
                 <button onClick={() => { setView("privacy"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Privacy Policy</button>
@@ -1064,11 +1126,13 @@ export default function App() {
         wishlisted={quickProduct ? wishlist.some((w) => w.id === quickProduct.id) : false}
         onToggleWishlist={toggleWishlist}
         onAddToCart={(p, sz, qty) => {
+          if (!requireSignedIn("Please sign in to add items to your bag.")) return;
           addToCart(p, sz, qty);
           setCartOpen(true);
         }}
         onAddBundle={addBundleToCart}
         user={user}
+        onRequireAuth={requireSignedIn}
       />
       <VisualSearchModal
         open={visualOpen}

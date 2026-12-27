@@ -1040,7 +1040,7 @@ app.get("/api/payments/config", (_req, res) => {
   });
 });
 
-app.post("/api/payments/razorpay/create-order", async (req, res) => {
+app.post("/api/payments/razorpay/create-order", requireAuth, async (req, res) => {
   const idemKey = String(req.headers["x-idempotency-key"] || "").trim().slice(0, 120);
   if (idemKey) {
     const cached = await IdempotencyKey.findOne({
@@ -1273,7 +1273,7 @@ app.post("/api/payments/razorpay/failed", async (req, res) => {
 // =============================================================
 // ORDERS (COD & LEGACY CHECKOUT — SERVER-SIDE TOTALS)
 // =============================================================
-app.post("/api/orders", async (req, res) => {
+app.post("/api/orders", requireAuth, async (req, res) => {
   const idemKey = String(req.headers["x-idempotency-key"] || "").trim().slice(0, 120);
   if (idemKey) {
     const cached = await IdempotencyKey.findOne({ key: idemKey, endpoint: "/api/orders" }).lean();

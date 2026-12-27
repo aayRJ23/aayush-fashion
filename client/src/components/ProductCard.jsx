@@ -1,18 +1,21 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { Heart, Eye, Star, Scale } from "lucide-react";
+import { Heart, Eye, Star, Scale, Minus, Plus } from "lucide-react";
 import { formatINR } from "../api";
 
 export default function ProductCard({
   product,
   wishlisted,
   compared = false,
+  cartQty = 0,
   onToggleCompare,
   onToggleWishlist,
   onAddToCart,
+  onUpdateCartQty,
   onQuickView,
   index = 0
 }) {
+  const defaultSize = product.sizes?.[0] || "One Size";
   const discountPct = product.originalPrice
     ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
     : 0;
@@ -64,13 +67,33 @@ export default function ProductCard({
           </motion.button>
         )}
 
-        <div className="card-hover-actions">
-          <button
-            className="quick-add-btn"
-            onClick={() => onAddToCart(product, product.sizes?.[0], 1)}
-          >
-            Add to Bag
-          </button>
+        <div className={`card-hover-actions ${cartQty > 0 ? "always-show" : ""}`}>
+          {cartQty > 0 && onUpdateCartQty ? (
+            <div className="card-inline-stepper" role="group" aria-label={`Quantity for ${product.name}`}>
+              <button
+                type="button"
+                onClick={() => onUpdateCartQty(product.id, defaultSize, -1)}
+                aria-label="Decrease quantity"
+              >
+                <Minus size={14} />
+              </button>
+              <span>{cartQty}</span>
+              <button
+                type="button"
+                onClick={() => onUpdateCartQty(product.id, defaultSize, 1)}
+                aria-label="Increase quantity"
+              >
+                <Plus size={14} />
+              </button>
+            </div>
+          ) : (
+            <button
+              className="quick-add-btn"
+              onClick={() => onAddToCart(product, defaultSize, 1)}
+            >
+              Add to Bag
+            </button>
+          )}
           <button
             className="quick-view-btn"
             onClick={() => onQuickView(product)}
@@ -102,12 +125,32 @@ export default function ProductCard({
           {discountPct > 0 && <span className="price-off">{discountPct}% off</span>}
         </div>
 
-        <button
-          className="mobile-add-btn"
-          onClick={() => onAddToCart(product, product.sizes?.[0], 1)}
-        >
-          Add to Bag
-        </button>
+        {cartQty > 0 && onUpdateCartQty ? (
+          <div className="mobile-inline-stepper" role="group" aria-label={`Quantity for ${product.name}`}>
+            <button
+              type="button"
+              onClick={() => onUpdateCartQty(product.id, defaultSize, -1)}
+              aria-label="Decrease quantity"
+            >
+              <Minus size={14} />
+            </button>
+            <span>{cartQty} in Bag</span>
+            <button
+              type="button"
+              onClick={() => onUpdateCartQty(product.id, defaultSize, 1)}
+              aria-label="Increase quantity"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+        ) : (
+          <button
+            className="mobile-add-btn"
+            onClick={() => onAddToCart(product, defaultSize, 1)}
+          >
+            Add to Bag
+          </button>
+        )}
       </div>
     </motion.article>
   );
