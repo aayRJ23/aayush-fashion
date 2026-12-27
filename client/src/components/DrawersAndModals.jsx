@@ -18,6 +18,7 @@ import {
 import { apiRequest, formatINR, setToken } from "../api";
 import RazorpayTestModal from "./RazorpayTestModal";
 import { InvoiceModal } from "./AIFeatures";
+import Spinner from "./Spinner";
 
 function loadRazorpayScript() {
   return new Promise((resolve) => {
@@ -536,7 +537,7 @@ export function QuickViewModal({
 
                   <div className="qv-ai-extras">
                     <button type="button" className="btn btn-outline btn-sm" onClick={loadOutfitAI} disabled={loadingOutfit}>
-                      <Sparkles size={13} /> {loadingOutfit ? "Styling..." : "Style This With AI"}
+                      {loadingOutfit ? <Spinner size={13} label="Styling..." /> : <><Sparkles size={13} /> Style This With AI</>}
                     </button>
                     <button
                       type="button"
@@ -903,11 +904,13 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                   {infoMsg && <p className="otp-info-note">{infoMsg}</p>}
                   {error && <p className="form-error">{error}</p>}
                   <button className="btn btn-primary btn-block" type="submit" disabled={loading}>
-                    {loading
-                      ? "Please wait..."
-                      : otpSent
-                      ? "Verify & Sign In"
-                      : "Send 6-Digit OTP"}
+                    {loading ? (
+                      <Spinner size={14} label={otpSent ? "Verifying..." : "Sending OTP..."} />
+                    ) : otpSent ? (
+                      "Verify & Sign In"
+                    ) : (
+                      "Send 6-Digit OTP"
+                    )}
                   </button>
                   {otpSent && (
                     <button
@@ -938,7 +941,13 @@ export function AuthModal({ open, onClose, onAuthSuccess }) {
                   </div>
                   {error && <p className="form-error">{error}</p>}
                   <button className="btn btn-primary btn-block" type="submit" disabled={loading}>
-                    {loading ? "Please wait..." : mode === "login" ? "Sign In" : "Create Account"}
+                    {loading ? (
+                      <Spinner size={14} label="Please wait..." />
+                    ) : mode === "login" ? (
+                      "Sign In"
+                    ) : (
+                      "Create Account"
+                    )}
                   </button>
                 </form>
               )}
@@ -1457,11 +1466,16 @@ export function CheckoutModal({
 
                       {error && <p className="form-error">{error}</p>}
                       <button className="btn btn-primary btn-block" type="submit" disabled={submitting}>
-                        {submitting
-                          ? "Connecting to Payment Gateway..."
-                          : method === "razorpay"
-                          ? `Pay ${formatINR(total)} with Razorpay (Test)`
-                          : `Place COD Order — ${formatINR(total)}`}
+                        {submitting ? (
+                          <Spinner
+                            size={14}
+                            label={method === "razorpay" ? "Connecting to Gateway..." : "Placing Order..."}
+                          />
+                        ) : method === "razorpay" ? (
+                          `Pay ${formatINR(total)} with Razorpay (Test)`
+                        ) : (
+                          `Place COD Order — ${formatINR(total)}`
+                        )}
                       </button>
                     </form>
                   </div>

@@ -27,6 +27,7 @@ import {
   ShoppingCart
 } from "lucide-react";
 import { apiRequest, formatINR, getToken } from "../api";
+import Spinner from "./Spinner";
 
 const ORDER_STATUSES = ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"];
 const CATEGORIES = ["Men", "Women", "Kids", "Footwear", "Accessories"];
@@ -494,6 +495,12 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
         </div>
 
         {/* ========== OVERVIEW ========== */}
+        {section === "overview" && !stats && loading && (
+          <div className="admin-panel af-loading-panel">
+            <Spinner size={30} />
+            <span>Loading studio analytics &amp; AI insights...</span>
+          </div>
+        )}
         {section === "overview" && stats && (
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
             <div style={{ display: "flex", gap: "0.4rem", marginBottom: "1rem", flexWrap: "wrap", alignItems: "center" }}>

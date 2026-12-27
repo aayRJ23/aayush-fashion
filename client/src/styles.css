@@ -3544,3 +3544,39 @@ a { color: inherit; text-decoration: none; }
     display: none;
   }
 }
+
+/* Subtle Luxury Inline Spinner */
+.af-spinner-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.af-spinner {
+  display: inline-block;
+  border-style: solid;
+  border-color: currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  opacity: 0.85;
+  animation: afSpin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+.af-loading-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  padding: 4rem 1.5rem;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+.af-loading-panel .af-spinner {
+  color: var(--accent);
+}
+@keyframes afSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

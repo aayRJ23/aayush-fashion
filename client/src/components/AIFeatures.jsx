@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import QRCode from "qrcode";
 import { apiRequest, formatINR } from "../api";
+import Spinner from "./Spinner";
 
 // =============================================================
 // AI VISUAL SEARCH MODAL ("SHOP BY PHOTO")
@@ -158,7 +159,13 @@ export function VisualSearchModal({ open, onClose, onQuickView, onAddToCart }) {
 
                 <div style={{ display: "flex", gap: "0.65rem", marginTop: "0.9rem", flexWrap: "wrap" }}>
                   <button className="btn btn-primary" type="submit" disabled={loading}>
-                    <Camera size={15} /> {loading ? "Analyzing Style..." : "Find Similar Pieces"}
+                    {loading ? (
+                      <Spinner size={14} label="Analyzing Style..." />
+                    ) : (
+                      <>
+                        <Camera size={15} /> Find Similar Pieces
+                      </>
+                    )}
                   </button>
                   {(preview || result) && (
                     <button type="button" className="btn btn-outline" onClick={reset}>

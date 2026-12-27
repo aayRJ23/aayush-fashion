@@ -15,6 +15,7 @@ import {
   Mail
 } from "lucide-react";
 import { apiRequest, formatINR } from "../api";
+import Spinner from "./Spinner";
 
 const FIT_OPTIONS = [
   { value: "slim", label: "Slim Fit" },
@@ -275,7 +276,10 @@ export default function ProfileView({
         </div>
 
         {loading ? (
-          <p style={{ color: "var(--text-muted)" }}>Loading your profile...</p>
+          <div className="af-loading-panel">
+            <Spinner size={28} />
+            <span>Loading your profile...</span>
+          </div>
         ) : (
           <div className="profile-layout">
             {/* Main Editable Form */}
@@ -401,7 +405,7 @@ export default function ProfileView({
 
               <div style={{ marginTop: "1.4rem", display: "flex", justifyContent: "flex-end" }}>
                 <button className="btn btn-primary" type="submit" disabled={saving}>
-                  {saving ? "Saving..." : "Save Profile Changes"}
+                  {saving ? <Spinner size={14} label="Saving..." /> : "Save Profile Changes"}
                 </button>
               </div>
             </form>

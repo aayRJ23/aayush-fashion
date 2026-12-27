@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { PackageCheck, Search, ArrowLeft, Radio, FileText } from "lucide-react";
 import { apiRequest, formatINR, getToken } from "../api";
 import { InvoiceModal } from "./AIFeatures";
+import Spinner from "./Spinner";
 
 const STEPS = ["Placed", "Packed", "Shipped", "Delivered"];
 
@@ -215,7 +216,10 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
             </button>
           </div>
         ) : loading ? (
-          <p style={{ color: "var(--text-muted)" }}>Loading your orders...</p>
+          <div className="af-loading-panel">
+            <Spinner size={28} />
+            <span>Loading your orders...</span>
+          </div>
         ) : orders.length === 0 ? (
           <div className="track-box" style={{ textAlign: "center", padding: "2.5rem" }}>
             <p style={{ color: "var(--text-muted)" }}>
