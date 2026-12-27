@@ -249,6 +249,32 @@ app.use(express.json({ limit: "1mb" }));
 app.use(sanitizeBody);
 app.use("/api/", apiLimiter);
 
+function serializeUser(u) {
+  if (!u) return null;
+  const doc = u.toObject ? u.toObject() : u;
+  return {
+    id: String(doc._id || doc.id),
+    name: doc.name,
+    email: doc.email,
+    role: doc.role,
+    authProvider: doc.authProvider || "email",
+    phone: doc.phone || "",
+    address: {
+      street: doc.address?.street || "",
+      city: doc.address?.city || "",
+      state: doc.address?.state || "",
+      pincode: doc.address?.pincode || ""
+    },
+    styleProfile: {
+      fit: doc.styleProfile?.fit || "regular",
+      heightCm: doc.styleProfile?.heightCm ?? null,
+      weightKg: doc.styleProfile?.weightKg ?? null,
+      favoriteCategory: doc.styleProfile?.favoriteCategory || ""
+    },
+    createdAt: doc.createdAt || null
+  };
+}
+
 // Attach authenticated user if Bearer token is valid
 async function authOptional(req, _res, next) {
   try {
@@ -256,14 +282,11 @@ async function authOptional(req, _res, next) {
     if (header.startsWith("Bearer ")) {
       const payload = verifyToken(header.slice(7));
       if (payload?.sub && mongoose.Types.ObjectId.isValid(payload.sub)) {
-        const user = await User.findById(payload.sub).select("name email role createdAt").lean();
+        const user = await User.findById(payload.sub)
+          .select("name email role authProvider phone address styleProfile createdAt")
+          .lean();
         if (user) {
-          req.user = {
-            id: String(user._id),
-            name: user.name,
-            email: user.email,
-            role: user.role
-          };
+          req.user = serializeUser(user);
         }
       }
     }
@@ -523,14 +546,15 @@ app.post("/api/auth/otp/verify", authLimiter, async (req, res) => {
       name: defaultName.charAt(0).toUpperCase() + defaultName.slice(1).slice(0, 60),
       email,
       passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
-      role: "customer"
+      role: "customer",
+      authProvider: "otp"
     });
   }
 
   const token = signToken({ sub: String(user._id), role: user.role });
   res.json({
     token,
-    user: { id: String(user._id), name: user.name, email: user.email, role: user.role }
+    user: serializeUser(user)
   });
 });
 
@@ -562,13 +586,14 @@ app.post("/api/auth/google", authLimiter, async (req, res) => {
         name: String(info.name || email.split("@")[0]).slice(0, 80),
         email,
         passwordHash: hashPassword(crypto.randomBytes(24).toString("hex")),
-        role: "customer"
+        role: "customer",
+        authProvider: "google"
       });
     }
     const token = signToken({ sub: String(user._id), role: user.role });
     res.json({
       token,
-      user: { id: String(user._id), name: user.name, email: user.email, role: user.role }
+      user: serializeUser(user)
     });
   } catch {
     res.status(502).json({ error: "Failed to verify Google Sign-In." });
@@ -577,6 +602,136 @@ app.post("/api/auth/google", authLimiter, async (req, res) => {
 
 app.get("/api/auth/me", requireAuth, (req, res) => {
   res.json({ user: req.user });
+});
+
+// =============================================================
+// USER PROFILE & ACCOUNT PREFERENCES (NO PICTURE REQUIRED)
+// =============================================================
+app.get("/api/profile", requireAuth, async (req, res) => {
+  const [userDoc, orders, alerts, reviewsCount] = await Promise.all([
+    User.findById(req.user.id)
+      .select("name email role authProvider phone address styleProfile createdAt")
+      .lean(),
+    Order.find({
+      $or: [{ userId: req.user.id }, { customerEmail: req.user.email.toLowerCase() }]
+    })
+      .select("total status orderCode createdAt")
+      .lean(),
+    PriceStockAlert.find({
+      $or: [{ userId: req.user.id }, { email: req.user.email.toLowerCase() }]
+    })
+      .sort({ createdAt: -1 })
+      .lean(),
+    Review.countDocuments({
+      $or: [{ userId: req.user.id }, { name: req.user.name }]
+    })
+  ]);
+
+  if (!userDoc) return res.status(404).json({ error: "Account not found." });
+
+  const activeOrders = orders.filter((o) => o.status !== "Cancelled");
+  const totalSpend = activeOrders.reduce((s, o) => s + (o.total || 0), 0);
+
+  res.json({
+    user: serializeUser(userDoc),
+    stats: {
+      ordersCount: orders.length,
+      deliveredCount: orders.filter((o) => o.status === "Delivered").length,
+      totalSpend,
+      activeAlertsCount: alerts.filter((a) => !a.notified).length,
+      reviewsCount
+    },
+    alerts: alerts.map((a) => ({
+      id: String(a._id),
+      productCode: a.productCode,
+      productName: a.productName,
+      alertType: a.alertType,
+      targetPrice: a.targetPrice,
+      notified: Boolean(a.notified),
+      createdAt: a.createdAt
+    }))
+  });
+});
+
+app.put("/api/profile", requireAuth, async (req, res) => {
+  const user = await User.findById(req.user.id);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+
+  const b = req.body || {};
+  if (b.name !== undefined) {
+    const cleanName = String(b.name || "").trim();
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      return res.status(400).json({ error: "Name must be between 2 and 80 characters." });
+    }
+    user.name = cleanName;
+  }
+  if (b.phone !== undefined) {
+    const cleanPhone = String(b.phone || "").trim().slice(0, 20);
+    user.phone = cleanPhone;
+  }
+  if (b.address && typeof b.address === "object") {
+    user.address = {
+      street: String(b.address.street || "").trim().slice(0, 180),
+      city: String(b.address.city || "").trim().slice(0, 80),
+      state: String(b.address.state || "").trim().slice(0, 60),
+      pincode: String(b.address.pincode || "").trim().slice(0, 12)
+    };
+  }
+  if (b.styleProfile && typeof b.styleProfile === "object") {
+    const sp = b.styleProfile;
+    const validFit = ["slim", "regular", "relaxed", "oversized"].includes(sp.fit)
+      ? sp.fit
+      : user.styleProfile?.fit || "regular";
+    const validCat = ["Men", "Women", "Kids", "Footwear", "Accessories", ""].includes(sp.favoriteCategory)
+      ? sp.favoriteCategory
+      : user.styleProfile?.favoriteCategory || "";
+    const h = sp.heightCm === "" || sp.heightCm === null || sp.heightCm === undefined ? null : Number(sp.heightCm);
+    const w = sp.weightKg === "" || sp.weightKg === null || sp.weightKg === undefined ? null : Number(sp.weightKg);
+    if (h !== null && (!Number.isFinite(h) || h < 110 || h > 230)) {
+      return res.status(400).json({ error: "Height must be between 110 cm and 230 cm." });
+    }
+    if (w !== null && (!Number.isFinite(w) || w < 25 || w > 180)) {
+      return res.status(400).json({ error: "Weight must be between 25 kg and 180 kg." });
+    }
+    user.styleProfile = {
+      fit: validFit,
+      heightCm: h,
+      weightKg: w,
+      favoriteCategory: validCat
+    };
+  }
+
+  await user.save();
+  res.json({ ok: true, user: serializeUser(user), message: "Profile updated successfully." });
+});
+
+app.post("/api/profile/password", requireAuth, authLimiter, async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || "");
+  const newPassword = String(req.body?.newPassword || "");
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: "New password must be at least 8 characters." });
+  }
+  const user = await User.findById(req.user.id);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+
+  // Email/password accounts must verify current password first
+  if (user.authProvider === "email" && !verifyPassword(currentPassword, user.passwordHash)) {
+    return res.status(400).json({ error: "Current password is incorrect." });
+  }
+  user.passwordHash = hashPassword(newPassword);
+  await user.save();
+  res.json({ ok: true, message: "Password updated securely." });
+});
+
+app.delete("/api/alerts/:id", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid alert ID." });
+  }
+  await PriceStockAlert.deleteOne({
+    _id: req.params.id,
+    $or: [{ userId: req.user.id }, { email: req.user.email.toLowerCase() }]
+  });
+  res.json({ ok: true });
 });
 
 // =============================================================

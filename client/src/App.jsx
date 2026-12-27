@@ -18,6 +18,7 @@ import ProductCard from "./components/ProductCard";
 import Chatbot from "./components/Chatbot";
 import OrdersView from "./components/OrdersView";
 import AdminDashboard from "./components/AdminDashboard";
+import ProfileView from "./components/ProfileView";
 import { VisualSearchModal, CompareTray, CompareModal } from "./components/AIFeatures";
 import {
   CartDrawer,
@@ -146,10 +147,13 @@ export default function App() {
     if (!allProducts.length) return;
     const qs = new URLSearchParams();
     if (recentIds.length) qs.set("recent", recentIds.join(","));
+    if (user?.styleProfile?.favoriteCategory) {
+      qs.set("categories", user.styleProfile.favoriteCategory);
+    }
     apiRequest(`/api/products/recommendations?${qs.toString()}`)
       .then((d) => setRecs(d))
       .catch(() => {});
-  }, [recentIds, allProducts.length]);
+  }, [recentIds, allProducts.length, user?.styleProfile?.favoriteCategory]);
 
   useEffect(() => {
     loadStorefront().catch((err) => showToast(err.message));
@@ -353,13 +357,29 @@ export default function App() {
         onLogout={() => {
           setToken("");
           setUser(null);
-          if (view === "admin") setView("home");
+          if (view === "admin" || view === "profile") setView("home");
           showToast("Signed out cleanly");
         }}
       />
 
       <main>
-        {view === "orders" ? (
+        {view === "profile" ? (
+          <ProfileView
+            user={user}
+            wishlistCount={wishlist.length}
+            onUserUpdated={(updated) => setUser(updated)}
+            onOpenOrders={() => setView("orders")}
+            onOpenAuth={() => setAuthOpen(true)}
+            onLogout={() => {
+              setToken("");
+              setUser(null);
+              setView("home");
+              showToast("Signed out cleanly");
+            }}
+            onBackHome={() => setView("home")}
+            showToast={showToast}
+          />
+        ) : view === "orders" ? (
           <OrdersView
             user={user}
             onOpenAuth={() => setAuthOpen(true)}
@@ -878,6 +898,9 @@ export default function App() {
           <div>
             <h3 className="footer-heading">Account</h3>
             <ul className="footer-links">
+              <li>
+                <button onClick={() => setView("profile")}>My Profile</button>
+              </li>
               <li>
                 <button onClick={() => setView("orders")}>Order Tracking</button>
               </li>

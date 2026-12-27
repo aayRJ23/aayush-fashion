@@ -5,7 +5,29 @@ const userSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true },
-    role: { type: String, enum: ["customer", "admin"], default: "customer" }
+    role: { type: String, enum: ["customer", "admin"], default: "customer" },
+    authProvider: { type: String, enum: ["email", "google", "otp"], default: "email" },
+    phone: { type: String, default: "", trim: true },
+    address: {
+      street: { type: String, default: "", trim: true },
+      city: { type: String, default: "", trim: true },
+      state: { type: String, default: "", trim: true },
+      pincode: { type: String, default: "", trim: true }
+    },
+    styleProfile: {
+      fit: {
+        type: String,
+        enum: ["slim", "regular", "relaxed", "oversized"],
+        default: "regular"
+      },
+      heightCm: { type: Number, default: null },
+      weightKg: { type: Number, default: null },
+      favoriteCategory: {
+        type: String,
+        enum: ["Men", "Women", "Kids", "Footwear", "Accessories", ""],
+        default: ""
+      }
+    }
   },
   { timestamps: true }
 );

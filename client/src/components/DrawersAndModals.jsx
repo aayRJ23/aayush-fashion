@@ -321,6 +321,9 @@ export function QuickViewModal({
     setShowAlertBox(false);
     setAlertMsg("");
     setAlertEmail(user?.email || "");
+    if (user?.styleProfile?.heightCm) setHeightCm(user.styleProfile.heightCm);
+    if (user?.styleProfile?.weightKg) setWeightKg(user.styleProfile.weightKg);
+    if (user?.styleProfile?.fit) setFitPref(user.styleProfile.fit);
     if (product) {
       setAlertTarget(String(Math.round(product.price * 0.9)));
       apiRequest(`/api/ai/reviews/summary?productName=${encodeURIComponent(product.name)}`)
@@ -1032,6 +1035,15 @@ export function CheckoutModal({
       if (user) {
         setName(user.name);
         setEmail(user.email);
+        if (user.phone) setPhone(user.phone);
+        if (user.address?.city || user.address?.pincode) {
+          const cityPin = [user.address.city, user.address.pincode].filter(Boolean).join(" - ");
+          if (cityPin) setCity(cityPin);
+        }
+        if (user.address?.street) {
+          const fullAddr = [user.address.street, user.address.state].filter(Boolean).join(", ");
+          if (fullAddr) setAddress(fullAddr);
+        }
       }
       apiRequest("/api/payments/config")
         .then((cfg) => setPayConfig(cfg))

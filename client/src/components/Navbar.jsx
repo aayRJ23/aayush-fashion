@@ -209,6 +209,14 @@ export default function Navbar({
                       <button
                         onClick={() => {
                           setUserMenuOpen(false);
+                          onNavigate("profile");
+                        }}
+                      >
+                        <User size={15} /> My Profile
+                      </button>
+                      <button
+                        onClick={() => {
+                          setUserMenuOpen(false);
                           onNavigate("orders");
                         }}
                       >
