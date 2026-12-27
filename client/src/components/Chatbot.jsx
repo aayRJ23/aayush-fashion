@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { MessageCircle, X, RotateCcw, Send, Sparkles, ChevronRight } from "lucide-react";
+import { MessageCircle, X, RotateCcw, Send, Sparkles, ChevronRight, Mic, MicOff } from "lucide-react";
 import { apiRequest, formatINR } from "../api";
+import useVoiceInput from "../hooks/useVoiceInput";
 
 export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onNavigate, onAddBundle }) {
   const [open, setOpen] = useState(false);
@@ -23,6 +24,15 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
   ]);
 
   const endRef = useRef(null);
+
+  const { listening, toggleVoice } = useVoiceInput({
+    onResult: (transcript) => {
+      setInput(transcript);
+      sendMessage(transcript);
+    },
+    onUnsupported: (msg) =>
+      setMessages((prev) => [...prev, { id: Date.now() + "v", sender: "bot", text: msg }])
+  });
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -261,8 +271,17 @@ export default function Chatbot({ onQuickView, onJumpCategory, onApplyPromo, onN
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask styles, offers, #AF-854210..."
+                placeholder={listening ? "Listening..." : "Ask styles, offers, #AF-854210..."}
               />
+              <button
+                className={`chatbot-mic-btn ${listening ? "listening" : ""}`}
+                type="button"
+                onClick={toggleVoice}
+                aria-label="Voice input"
+                title={listening ? "Stop listening" : "Speak to stylist"}
+              >
+                {listening ? <MicOff size={15} /> : <Mic size={15} />}
+              </button>
               <button className="chatbot-send-btn" type="submit" aria-label="Send">
                 <Send size={15} />
               </button>

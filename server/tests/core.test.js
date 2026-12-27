@@ -226,3 +226,10 @@ test("OTP helpers generate 6-digit codes and verify HMAC hashes safely", () => {
   assert.equal(verifyOtpHash("user@example.com", "000000", hash, "test-secret"), false);
   assert.equal(verifyOtpHash("other@example.com", code, hash, "test-secret"), false);
 });
+
+test("computeOrderTotals caps rewards redemption at 25% and awards 5% points", () => {
+  const res = computeOrderTotals([{ unitPrice: 4000, qty: 1, category: "Men" }], 0, 5000);
+  assert.equal(res.pointsRedeemed, 1000); // 25% cap of ₹4000
+  assert.equal(res.total, 3000); // free shipping above ₹2999
+  assert.equal(res.pointsEarned, 150); // 5% of ₹3000
+});

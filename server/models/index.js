@@ -27,6 +27,48 @@ const userSchema = new mongoose.Schema(
         enum: ["Men", "Women", "Kids", "Footwear", "Accessories", ""],
         default: ""
       }
+    },
+    addresses: {
+      type: [
+        {
+          label: { type: String, default: "Home", trim: true },
+          street: { type: String, required: true, trim: true },
+          city: { type: String, required: true, trim: true },
+          state: { type: String, default: "", trim: true },
+          pincode: { type: String, default: "", trim: true },
+          isDefault: { type: Boolean, default: false }
+        }
+      ],
+      default: []
+    },
+    wishlist: { type: [String], default: [] },
+    savedCart: {
+      type: [
+        {
+          productId: { type: String, required: true },
+          name: { type: String, default: "" },
+          price: { type: Number, default: 0 },
+          image: { type: String, default: "" },
+          size: { type: String, default: "One Size" },
+          qty: { type: Number, default: 1 }
+        }
+      ],
+      default: []
+    },
+    cartUpdatedAt: { type: Date, default: null },
+    cartReminderSentAt: { type: Date, default: null },
+    rewardsPoints: { type: Number, default: 0, min: 0 },
+    rewardsHistory: {
+      type: [
+        {
+          type: { type: String, enum: ["earn", "redeem"], required: true },
+          points: { type: Number, required: true },
+          orderCode: { type: String, default: "" },
+          note: { type: String, default: "" },
+          createdAt: { type: Date, default: Date.now }
+        }
+      ],
+      default: []
     }
   },
   { timestamps: true }
@@ -100,12 +142,24 @@ const orderSchema = new mongoose.Schema(
     promoCode: { type: String, default: null },
     subtotal: { type: Number, required: true },
     discount: { type: Number, default: 0 },
+    pointsRedeemed: { type: Number, default: 0 },
+    pointsEarned: { type: Number, default: 0 },
     shippingFee: { type: Number, default: 0 },
     total: { type: Number, required: true },
     status: {
       type: String,
       enum: ["Placed", "Packed", "Shipped", "Delivered", "Cancelled"],
       default: "Placed"
+    },
+    cancelledAt: { type: Date, default: null },
+    cancelReason: { type: String, default: null },
+    returnRequest: {
+      type: { type: String, enum: ["return", "exchange"], default: null },
+      reason: { type: String, default: "" },
+      status: { type: String, enum: ["Pending", "Approved", "Rejected"], default: null },
+      requestedAt: { type: Date, default: null },
+      resolvedAt: { type: Date, default: null },
+      adminNote: { type: String, default: "" }
     },
     items: { type: [orderItemSchema], default: [] }
   },
@@ -119,7 +173,8 @@ const reviewSchema = new mongoose.Schema(
     city: { type: String, default: "India" },
     productName: { type: String, default: "Aayush Collection" },
     rating: { type: Number, required: true, min: 1, max: 5 },
-    quote: { type: String, required: true }
+    quote: { type: String, required: true },
+    verifiedPurchase: { type: Boolean, default: false }
   },
   { timestamps: true }
 );
@@ -179,6 +234,18 @@ const otpSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+const auditLogSchema = new mongoose.Schema(
+  {
+    adminId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    adminEmail: { type: String, required: true },
+    adminName: { type: String, default: "Admin" },
+    action: { type: String, required: true, index: true },
+    target: { type: String, default: "" },
+    details: { type: String, default: "" }
+  },
+  { timestamps: true }
+);
+
 module.exports = {
   User: mongoose.model("User", userSchema),
   Product: mongoose.model("Product", productSchema),
@@ -188,5 +255,6 @@ module.exports = {
   PromoCode: mongoose.model("PromoCode", promoSchema),
   PriceStockAlert: mongoose.model("PriceStockAlert", alertSchema),
   IdempotencyKey: mongoose.model("IdempotencyKey", idempotencySchema),
-  OtpCode: mongoose.model("OtpCode", otpSchema)
+  OtpCode: mongoose.model("OtpCode", otpSchema),
+  AdminAuditLog: mongoose.model("AdminAuditLog", auditLogSchema)
 };

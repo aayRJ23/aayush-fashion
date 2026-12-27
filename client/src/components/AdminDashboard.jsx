@@ -22,7 +22,9 @@ import {
   TrendingUp,
   ShieldCheck,
   Sparkles,
-  Bell
+  Bell,
+  History,
+  ShoppingCart
 } from "lucide-react";
 import { apiRequest, formatINR, getToken } from "../api";
 
@@ -56,7 +58,9 @@ const NAV_ITEMS = [
   { id: "customers", label: "Customers", icon: Users },
   { id: "reviews", label: "Reviews", icon: MessageSquare },
   { id: "newsletter", label: "Subscribers", icon: Mail },
-  { id: "promos", label: "Promo Codes", icon: Tag }
+  { id: "promos", label: "Promo Codes", icon: Tag },
+  { id: "carts", label: "Abandoned Carts", icon: ShoppingCart },
+  { id: "audit", label: "Audit Log", icon: History }
 ];
 
 function downloadCSV(filename, rows) {
@@ -99,6 +103,9 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
   const [copilot, setCopilot] = useState(null);
   const [alerts, setAlerts] = useState([]);
   const [revSummary, setRevSummary] = useState(null);
+  const [dateRange, setDateRange] = useState("all");
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [abandonedCarts, setAbandonedCarts] = useState([]);
 
   // Filters
   const [orderSearch, setOrderSearch] = useState("");
@@ -117,8 +124,8 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, o, p, u, r, n, pr, cp, al, rs] = await Promise.all([
-        apiRequest("/api/admin/stats"),
+      const [s, o, p, u, r, n, pr, cp, al, rs, au, ac] = await Promise.all([
+        apiRequest(`/api/admin/stats?days=${dateRange}`),
         apiRequest("/api/admin/orders"),
         apiRequest("/api/products"),
         apiRequest("/api/admin/users"),
@@ -127,7 +134,9 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
         apiRequest("/api/admin/promos"),
         apiRequest("/api/admin/ai-copilot").catch(() => null),
         apiRequest("/api/admin/alerts").catch(() => ({ alerts: [] })),
-        apiRequest("/api/ai/reviews/summary").catch(() => null)
+        apiRequest("/api/ai/reviews/summary").catch(() => null),
+        apiRequest("/api/admin/audit-logs").catch(() => ({ logs: [] })),
+        apiRequest("/api/admin/abandoned-carts").catch(() => ({ carts: [] }))
       ]);
       setStats(s);
       setOrders(o.orders || []);
@@ -139,12 +148,14 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
       setCopilot(cp);
       setAlerts(al?.alerts || []);
       setRevSummary(rs);
+      setAuditLogs(au?.logs || []);
+      setAbandonedCarts(ac?.carts || []);
     } catch (err) {
       showToast(err.message);
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [showToast, dateRange]);
 
   useEffect(() => {
     loadAll();
@@ -195,6 +206,32 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
       if (selectedOrder && selectedOrder.id === orderId) {
         setSelectedOrder((prev) => ({ ...prev, status }));
       }
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const handleReturnDecision = async (orderId, decision) => {
+    try {
+      await apiRequest(`/api/admin/orders/${orderId}/return`, {
+        method: "PATCH",
+        body: { decision }
+      });
+      showToast(`Return/Exchange ${decision}`);
+      await loadAll();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  const sendCartReminder = async (userId, email) => {
+    try {
+      const res = await apiRequest("/api/admin/abandoned-carts/remind", {
+        method: "POST",
+        body: { userId }
+      });
+      showToast(res.message || `Reminder sent to ${email}`);
+      await loadAll();
     } catch (err) {
       showToast(err.message);
     }
@@ -409,6 +446,10 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                 ? subscribers.length
                 : item.id === "promos"
                 ? promos.length
+                : item.id === "carts"
+                ? abandonedCarts.length
+                : item.id === "audit"
+                ? auditLogs.length
                 : null;
             return (
               <button
@@ -455,6 +496,54 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
         {/* ========== OVERVIEW ========== */}
         {section === "overview" && stats && (
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            <div style={{ display: "flex", gap: "0.4rem", marginBottom: "1rem", flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginRight: "0.3rem" }}>Date Range:</span>
+              {[
+                { id: "7", label: "7 Days" },
+                { id: "30", label: "30 Days" },
+                { id: "90", label: "90 Days" },
+                { id: "all", label: "All Time" }
+              ].map((rng) => (
+                <button
+                  key={rng.id}
+                  type="button"
+                  className={`filter-tab ${dateRange === rng.id ? "active" : ""}`}
+                  onClick={() => setDateRange(rng.id)}
+                >
+                  {rng.label}
+                </button>
+              ))}
+            </div>
+
+            {orders.some((o) => o.returnRequest?.status === "Pending") && (
+              <div className="admin-panel" style={{ marginBottom: "1rem", borderColor: "rgba(165, 106, 18, 0.35)" }}>
+                <div className="admin-panel-head" style={{ marginBottom: "0.6rem" }}>
+                  <h3>Pending Return / Exchange Requests</h3>
+                  <span className="sentiment-chip Mixed">Action Needed</span>
+                </div>
+                <div className="mini-list">
+                  {orders
+                    .filter((o) => o.returnRequest?.status === "Pending")
+                    .map((o) => (
+                      <div key={o.id} className="mini-list-row" style={{ cursor: "default" }}>
+                        <div>
+                          <strong>#{o.orderCode} &middot; {o.returnRequest.type.toUpperCase()}</strong>
+                          <div className="td-sub">{o.customerName} &mdash; {o.returnRequest.reason}</div>
+                        </div>
+                        <div style={{ display: "flex", gap: "0.45rem" }}>
+                          <button className="btn btn-primary btn-sm" onClick={() => handleReturnDecision(o.id, "Approved")}>
+                            Approve
+                          </button>
+                          <button className="btn-danger-outline" onClick={() => handleReturnDecision(o.id, "Rejected")}>
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
             {copilot && (
               <div className="admin-panel ai-copilot-panel" style={{ marginBottom: "1.2rem" }}>
                 <div className="admin-panel-head" style={{ marginBottom: "0.7rem" }}>
@@ -940,6 +1029,103 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                   </div>
                 </div>
               ))}
+            </div>
+          </motion.div>
+        )}
+
+        {/* ========== ABANDONED CARTS ========== */}
+        {section === "carts" && (
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            {abandonedCarts.length === 0 ? (
+              <div className="admin-panel" style={{ textAlign: "center", padding: "2.5rem" }}>
+                <p style={{ color: "var(--text-muted)" }}>No abandoned carts right now.</p>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Items</th>
+                      <th>Cart Value</th>
+                      <th>Last Updated</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {abandonedCarts.map((c) => (
+                      <tr key={c.userId}>
+                        <td>
+                          <strong>{c.name}</strong>
+                          <div className="td-sub">{c.email}</div>
+                        </td>
+                        <td>{c.itemCount} piece(s)</td>
+                        <td><strong>{formatINR(c.totalValue)}</strong></td>
+                        <td className="td-sub">{c.updatedAt}</td>
+                        <td>
+                          <button
+                            className="btn btn-primary btn-sm"
+                            onClick={() => sendCartReminder(c.userId, c.email)}
+                          >
+                            {c.reminderSentAt ? "Resend Reminder" : "Send Reminder Email"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </motion.div>
+        )}
+
+        {/* ========== AUDIT LOG ========== */}
+        {section === "audit" && (
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+            <div className="admin-toolbar" style={{ justifyContent: "flex-end" }}>
+              <button
+                className="btn btn-outline btn-sm"
+                onClick={() =>
+                  downloadCSV("aayush-audit-log.csv", [
+                    ["Timestamp", "Admin", "Action", "Target", "Details"],
+                    ...auditLogs.map((l) => [l.createdAt, l.adminEmail, l.action, l.target, l.details])
+                  ])
+                }
+              >
+                <Download size={14} /> Export CSV
+              </button>
+            </div>
+            <div className="table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Admin</th>
+                    <th>Action</th>
+                    <th>Target</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: "center", color: "var(--text-muted)", padding: "2rem" }}>
+                        No admin actions recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    auditLogs.map((l) => (
+                      <tr key={l.id}>
+                        <td className="td-sub">{l.createdAt}</td>
+                        <td>{l.adminEmail}</td>
+                        <td><span className="ai-mini-badge">{l.action}</span></td>
+                        <td><strong>{l.target}</strong></td>
+                        <td className="td-sub">{l.details}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </motion.div>
         )}

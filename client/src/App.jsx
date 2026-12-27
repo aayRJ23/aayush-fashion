@@ -9,7 +9,10 @@ import {
   Copy,
   ChevronUp,
   Camera,
-  Sparkles
+  Sparkles,
+  Mic,
+  MicOff,
+  CheckCircle2
 } from "lucide-react";
 import { apiRequest, getToken, setToken } from "./api";
 import Navbar from "./components/Navbar";
@@ -19,6 +22,8 @@ import Chatbot from "./components/Chatbot";
 import OrdersView from "./components/OrdersView";
 import AdminDashboard from "./components/AdminDashboard";
 import ProfileView from "./components/ProfileView";
+import LegalPage from "./components/LegalPage";
+import useVoiceInput from "./hooks/useVoiceInput";
 import { VisualSearchModal, CompareTray, CompareModal } from "./components/AIFeatures";
 import {
   CartDrawer,
@@ -40,7 +45,13 @@ const readStore = (k, fb) => {
 };
 
 export default function App() {
-  const [view, setView] = useState("home");
+  const [view, setView] = useState(() => {
+    const p = window.location.pathname;
+    if (p === "/privacy") return "privacy";
+    if (p === "/terms") return "terms";
+    return "home";
+  });
+  const [reviewRatingFilter, setReviewRatingFilter] = useState(0);
   const [theme, setTheme] = useState(() => localStorage.getItem("aayush_theme_v2") || "light");
   const [user, setUser] = useState(null);
 
@@ -88,8 +99,45 @@ export default function App() {
     setToasts((prev) => [...prev.slice(-1), { id, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 2500);
+    }, 2800);
   }, []);
+
+  const { listening: voiceSearching, toggleVoice: toggleVoiceSearch } = useVoiceInput({
+    onResult: (transcript) => {
+      setSemanticMode(true);
+      setSearch(transcript);
+      showToast(`Searching for "${transcript}"`);
+      document.getElementById("catalog")?.scrollIntoView({ behavior: "smooth" });
+    },
+    onUnsupported: (msg) => showToast(msg)
+  });
+
+  // Sync wishlist from Cloud MongoDB when signed in
+  useEffect(() => {
+    if (!user) return;
+    apiRequest("/api/wishlist")
+      .then((d) => {
+        if (Array.isArray(d.items)) setWishlist(d.items);
+      })
+      .catch(() => {});
+  }, [user?.id]);
+
+  // Debounced abandoned-cart cloud sync for signed-in users
+  useEffect(() => {
+    if (!user) return;
+    const t = setTimeout(() => {
+      apiRequest("/api/cart/sync", { method: "POST", body: { items: cart } }).catch(() => {});
+    }, 900);
+    return () => clearTimeout(t);
+  }, [cart, user?.id]);
+
+  // Reload filtered reviews when rating pill changes
+  useEffect(() => {
+    const qs = reviewRatingFilter > 0 ? `?rating=${reviewRatingFilter}` : "";
+    apiRequest(`/api/reviews${qs}`)
+      .then((d) => setReviews(d.reviews || []))
+      .catch(() => {});
+  }, [reviewRatingFilter]);
 
   // Theme sync
   useEffect(() => {
@@ -233,12 +281,22 @@ export default function App() {
     setCart((prev) => prev.filter((i) => !(i.product.id === id && i.size === size)));
   };
 
-  const toggleWishlist = (product) => {
-    setWishlist((prev) => {
-      const exists = prev.some((x) => x.id === product.id);
-      showToast(exists ? "Removed from wishlist" : `Saved "${product.name}"`);
-      return exists ? prev.filter((x) => x.id !== product.id) : [...prev, product];
-    });
+  const toggleWishlist = async (product) => {
+    if (!user) {
+      showToast("Please sign in to save pieces to your Cloud Wishlist.");
+      setAuthOpen(true);
+      return;
+    }
+    try {
+      const res = await apiRequest("/api/wishlist/toggle", {
+        method: "POST",
+        body: { productId: product.id }
+      });
+      setWishlist(res.items || []);
+      showToast(res.saved ? `Saved "${product.name}" to your cloud wishlist` : "Removed from wishlist");
+    } catch (err) {
+      showToast(err.message);
+    }
   };
 
   const toggleCompare = (product) => {
@@ -311,6 +369,7 @@ export default function App() {
   const submitReview = async (e) => {
     e.preventDefault();
     if (!user) {
+      showToast("Please sign in first to share a client review.");
       setAuthOpen(true);
       return;
     }
@@ -321,7 +380,7 @@ export default function App() {
       });
       setReviews((prev) => [data.review, ...prev]);
       setRevQuote("");
-      showToast("Thank you for sharing your review!");
+      showToast(data.review.verifiedPurchase ? "Verified Buyer review published!" : "Thank you for sharing your review!");
     } catch (err) {
       showToast(err.message);
     }
@@ -363,7 +422,9 @@ export default function App() {
       />
 
       <main>
-        {view === "profile" ? (
+        {view === "privacy" || view === "terms" ? (
+          <LegalPage type={view} onBackHome={() => setView("home")} />
+        ) : view === "profile" ? (
           <ProfileView
             user={user}
             wishlistCount={wishlist.length}
@@ -545,8 +606,17 @@ export default function App() {
                       <input
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder={semanticMode ? "Try: shaadi outfit under 5000..." : "Filter by name..."}
+                        placeholder={voiceSearching ? "Listening..." : semanticMode ? "Try: shaadi outfit under 5000..." : "Filter by name..."}
                       />
+                      <button
+                        type="button"
+                        className={`voice-inline-btn ${voiceSearching ? "listening" : ""}`}
+                        onClick={toggleVoiceSearch}
+                        title={voiceSearching ? "Stop voice search" : "Voice search"}
+                        aria-label="Voice search"
+                      >
+                        {voiceSearching ? <MicOff size={14} /> : <Mic size={14} />}
+                      </button>
                     </div>
                     <button
                       type="button"
@@ -782,16 +852,36 @@ export default function App() {
                   </div>
                 </div>
 
+                <div className="review-filter-pills">
+                  {[0, 5, 4, 3, 2, 1].map((rt) => (
+                    <button
+                      key={rt}
+                      type="button"
+                      className={`filter-tab ${reviewRatingFilter === rt ? "active" : ""}`}
+                      onClick={() => setReviewRatingFilter(rt)}
+                    >
+                      {rt === 0 ? "All Ratings" : `${rt}★`}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="reviews-grid">
                   {reviews.slice(0, 8).map((r) => (
                     <article key={r.id} className="review-card">
-                      <div className="review-stars">{"★".repeat(r.rating)}</div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                        <div className="review-stars">{"★".repeat(r.rating)}</div>
+                        {r.verifiedPurchase && (
+                          <span className="verified-buyer-badge">
+                            <CheckCircle2 size={11} /> Verified Buyer
+                          </span>
+                        )}
+                      </div>
                       <p className="review-quote">&ldquo;{r.quote}&rdquo;</p>
                       <div className="review-author">
                         <strong>
                           {r.name} &mdash; {r.city}
                         </strong>
-                        <span>Verified &middot; {r.product_name}</span>
+                        <span>{r.product_name}</span>
                       </div>
                     </article>
                   ))}
@@ -913,6 +1003,12 @@ export default function App() {
               <li>
                 <button onClick={() => setWishOpen(true)}>Saved Wishlist</button>
               </li>
+              <li>
+                <button onClick={() => { setView("privacy"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Privacy Policy</button>
+              </li>
+              <li>
+                <button onClick={() => { setView("terms"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Terms of Service</button>
+              </li>
             </ul>
           </div>
           <div>
@@ -942,6 +1038,12 @@ export default function App() {
         promoRateOverride={promoRate || undefined}
         onApplyPromo={handleApplyPromo}
         onCheckout={() => {
+          if (!user) {
+            setCartOpen(false);
+            showToast("Please sign in to proceed to checkout & earn reward points.");
+            setAuthOpen(true);
+            return;
+          }
           setCartOpen(false);
           setCheckoutOpen(true);
         }}
@@ -1014,6 +1116,9 @@ export default function App() {
           setPromoCode("");
           setPromoRate(0);
           loadStorefront();
+          if (user) {
+            apiRequest("/api/auth/me").then((d) => setUser(d.user)).catch(() => {});
+          }
         }}
         onViewOrders={() => setView("orders")}
       />

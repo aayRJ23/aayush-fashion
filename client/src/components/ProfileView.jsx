@@ -63,6 +63,12 @@ export default function ProfileView({
   const [pwMsg, setPwMsg] = useState({ text: "", err: false });
   const [savingPw, setSavingPw] = useState(false);
 
+  const [addresses, setAddresses] = useState([]);
+  const [rewardsPoints, setRewardsPoints] = useState(0);
+  const [rewardsHistory, setRewardsHistory] = useState([]);
+  const [newAddr, setNewAddr] = useState({ label: "Home", street: "", city: "", state: "", pincode: "", isDefault: false });
+  const [savingAddr, setSavingAddr] = useState(false);
+
   const loadProfile = useCallback(async () => {
     if (!user) return;
     setLoading(true);
@@ -85,6 +91,9 @@ export default function ProfileView({
           ? new Date(u.createdAt).toLocaleDateString("en-IN", { month: "long", year: "numeric" })
           : "Member"
       );
+      setAddresses(u.addresses || []);
+      setRewardsPoints(u.rewardsPoints || 0);
+      setRewardsHistory(u.rewardsHistory || []);
       setStats(data.stats || {});
       setAlerts(data.alerts || []);
       if (onUserUpdated) onUserUpdated(u);
@@ -155,6 +164,36 @@ export default function ProfileView({
         activeAlertsCount: Math.max(0, (prev.activeAlertsCount || 0) - 1)
       }));
       if (showToast) showToast("Alert removed");
+    } catch (err) {
+      if (showToast) showToast(err.message);
+    }
+  };
+
+  const addAddress = async (e) => {
+    e.preventDefault();
+    setSavingAddr(true);
+    try {
+      const res = await apiRequest("/api/profile/addresses", {
+        method: "POST",
+        body: newAddr
+      });
+      setAddresses(res.user.addresses || []);
+      setNewAddr({ label: "Office", street: "", city: "", state: "", pincode: "", isDefault: false });
+      if (onUserUpdated) onUserUpdated(res.user);
+      if (showToast) showToast("Address saved to your address book!");
+    } catch (err) {
+      if (showToast) showToast(err.message);
+    } finally {
+      setSavingAddr(false);
+    }
+  };
+
+  const deleteAddress = async (addrId) => {
+    try {
+      const res = await apiRequest(`/api/profile/addresses/${addrId}`, { method: "DELETE" });
+      setAddresses(res.user.addresses || []);
+      if (onUserUpdated) onUserUpdated(res.user);
+      if (showToast) showToast("Address removed");
     } catch (err) {
       if (showToast) showToast(err.message);
     }
@@ -367,8 +406,110 @@ export default function ProfileView({
               </div>
             </form>
 
-            {/* Right Sidebar: Alerts & Security */}
+            {/* Right Sidebar: Rewards, Address Book, Alerts & Security */}
             <div className="profile-side-col">
+              <div className="profile-card rewards-wallet-card">
+                <div className="profile-card-head" style={{ marginBottom: "0.6rem" }}>
+                  <Check size={18} color="var(--accent)" />
+                  <div>
+                    <h2>Aayush Rewards Wallet</h2>
+                    <p>Earn 5% points on every order &middot; 1 pt = &#8377;1</p>
+                  </div>
+                </div>
+                <div className="rewards-balance">
+                  <strong>{rewardsPoints}</strong>
+                  <span>Points Available (worth {formatINR(rewardsPoints)})</span>
+                </div>
+                {rewardsHistory.length > 0 && (
+                  <div className="profile-alerts-list" style={{ marginTop: "0.75rem" }}>
+                    {rewardsHistory.slice(0, 4).map((rh, idx) => (
+                      <div key={idx} className="profile-alert-row">
+                        <div>
+                          <strong>{rh.note || (rh.type === "earn" ? "Order reward" : "Checkout redemption")}</strong>
+                          <span>{rh.orderCode ? `#${rh.orderCode}` : "Aayush Rewards"}</span>
+                        </div>
+                        <strong style={{ color: rh.type === "earn" ? "var(--success)" : "var(--warning)" }}>
+                          {rh.type === "earn" ? "+" : "-"}{rh.points}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="profile-card">
+                <div className="profile-card-head">
+                  <MapPin size={18} color="var(--accent)" />
+                  <div>
+                    <h2>Saved Address Book</h2>
+                    <p>Pick any address directly during checkout.</p>
+                  </div>
+                </div>
+                {addresses.length > 0 && (
+                  <div className="profile-alerts-list" style={{ marginBottom: "0.85rem" }}>
+                    {addresses.map((a) => (
+                      <div key={a.id} className="profile-alert-row">
+                        <div>
+                          <strong>
+                            {a.label} {a.isDefault ? <span className="ai-mini-badge">Default</span> : null}
+                          </strong>
+                          <span>{a.street}, {a.city}{a.pincode ? ` - ${a.pincode}` : ""}</span>
+                        </div>
+                        <button
+                          className="icon-btn"
+                          style={{ color: "var(--danger)", width: 30, height: 30 }}
+                          onClick={() => deleteAddress(a.id)}
+                          title="Delete address"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <form onSubmit={addAddress} style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                  <div className="ai-alert-row">
+                    <select
+                      value={newAddr.label}
+                      onChange={(e) => setNewAddr({ ...newAddr, label: e.target.value })}
+                      style={{ padding: "0.45rem 0.6rem", borderRadius: 8, border: "1px solid var(--border-strong)", background: "var(--surface)", color: "var(--text)" }}
+                    >
+                      <option value="Home">Home</option>
+                      <option value="Office">Office</option>
+                      <option value="Parents">Parents</option>
+                      <option value="Other">Other</option>
+                    </select>
+                    <input
+                      value={newAddr.city}
+                      onChange={(e) => setNewAddr({ ...newAddr, city: e.target.value })}
+                      placeholder="City"
+                      required
+                    />
+                  </div>
+                  <input
+                    value={newAddr.street}
+                    onChange={(e) => setNewAddr({ ...newAddr, street: e.target.value })}
+                    placeholder="Street / Flat / Landmark"
+                    required
+                    style={{ padding: "0.48rem 0.65rem", borderRadius: 8, border: "1px solid var(--border-strong)", background: "var(--surface)", color: "var(--text)", fontSize: "0.82rem" }}
+                  />
+                  <div className="ai-alert-row">
+                    <input
+                      value={newAddr.state}
+                      onChange={(e) => setNewAddr({ ...newAddr, state: e.target.value })}
+                      placeholder="State"
+                    />
+                    <input
+                      value={newAddr.pincode}
+                      onChange={(e) => setNewAddr({ ...newAddr, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+                      placeholder="PIN Code"
+                    />
+                  </div>
+                  <button className="btn btn-outline btn-sm btn-block" type="submit" disabled={savingAddr}>
+                    {savingAddr ? "Saving..." : "+ Add Saved Address"}
+                  </button>
+                </form>
+              </div>
               <div className="profile-card">
                 <div className="profile-card-head">
                   <Bell size={18} color="var(--accent)" />

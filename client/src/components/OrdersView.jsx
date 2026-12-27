@@ -14,6 +14,45 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
   const [trackError, setTrackError] = useState("");
   const [liveConnected, setLiveConnected] = useState(false);
   const [invoiceOrder, setInvoiceOrder] = useState(null);
+  const [returnTargetId, setReturnTargetId] = useState(null);
+  const [returnType, setReturnType] = useState("return");
+  const [returnReason, setReturnReason] = useState("");
+  const [busyId, setBusyId] = useState(null);
+
+  const cancelOrder = async (ord) => {
+    setBusyId(ord.id);
+    try {
+      const res = await apiRequest(`/api/orders/${ord.id}/cancel`, {
+        method: "POST",
+        body: { reason: "Cancelled by customer from My Orders" }
+      });
+      setOrders((prev) => prev.map((o) => (o.id === ord.id ? res.order : o)));
+      if (showToast) showToast(res.message || "Order cancelled & stock restored.");
+    } catch (err) {
+      if (showToast) showToast(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const submitReturn = async (e, ordId) => {
+    e.preventDefault();
+    setBusyId(ordId);
+    try {
+      const res = await apiRequest(`/api/orders/${ordId}/return`, {
+        method: "POST",
+        body: { type: returnType, reason: returnReason }
+      });
+      setOrders((prev) => prev.map((o) => (o.id === ordId ? res.order : o)));
+      setReturnTargetId(null);
+      setReturnReason("");
+      if (showToast) showToast(res.message || "Request submitted!");
+    } catch (err) {
+      if (showToast) showToast(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (!user) {
@@ -204,6 +243,11 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
                       <span className={`pay-status-chip ${ord.paymentStatus}`}>{ord.paymentStatus}</span>
                     )}
                     <span className={`status-chip ${ord.status}`}>{ord.status}</span>
+                    {ord.returnRequest?.status && (
+                      <span className={`sentiment-chip ${ord.returnRequest.status === "Approved" ? "Positive" : ord.returnRequest.status === "Rejected" ? "Caution" : "Mixed"}`}>
+                        {ord.returnRequest.type.toUpperCase()}: {ord.returnRequest.status}
+                      </span>
+                    )}
                     <button
                       className="btn btn-outline btn-sm"
                       onClick={() => setInvoiceOrder(ord)}
@@ -211,8 +255,62 @@ export default function OrdersView({ user, onOpenAuth, onBackHome, showToast }) 
                     >
                       <FileText size={13} /> Invoice PDF
                     </button>
+                    {["Placed", "Packed"].includes(ord.status) && (
+                      <button
+                        className="btn-danger-outline"
+                        disabled={busyId === ord.id}
+                        onClick={() => cancelOrder(ord)}
+                      >
+                        Cancel Order
+                      </button>
+                    )}
+                    {ord.status === "Delivered" && !ord.returnRequest?.status && (
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => {
+                          setReturnTargetId(returnTargetId === ord.id ? null : ord.id);
+                          setReturnType("return");
+                          setReturnReason("");
+                        }}
+                      >
+                        Return / Exchange
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {(ord.pointsEarned > 0 || ord.pointsRedeemed > 0) && (
+                  <p style={{ fontSize: "0.75rem", color: "var(--accent)", margin: "0.35rem 0 0.5rem" }}>
+                    {ord.pointsEarned > 0 ? `+${ord.pointsEarned} reward pts earned` : ""}
+                    {ord.pointsEarned > 0 && ord.pointsRedeemed > 0 ? " · " : ""}
+                    {ord.pointsRedeemed > 0 ? `${ord.pointsRedeemed} pts redeemed` : ""}
+                  </p>
+                )}
+
+                {returnTargetId === ord.id && (
+                  <form className="ai-subpanel" onSubmit={(e) => submitReturn(e, ord.id)} style={{ marginBottom: "0.8rem" }}>
+                    <strong style={{ fontSize: "0.84rem" }}>Request Return or Size Exchange</strong>
+                    <div className="ai-alert-row">
+                      <select
+                        value={returnType}
+                        onChange={(e) => setReturnType(e.target.value)}
+                        style={{ padding: "0.48rem 0.6rem", borderRadius: 8, border: "1px solid var(--border-strong)", background: "var(--surface)", color: "var(--text)" }}
+                      >
+                        <option value="return">Return (Refund)</option>
+                        <option value="exchange">Size Exchange</option>
+                      </select>
+                      <input
+                        value={returnReason}
+                        onChange={(e) => setReturnReason(e.target.value)}
+                        placeholder="Short reason (e.g. need size L, fit too snug)..."
+                        required
+                      />
+                      <button className="btn btn-primary btn-sm" type="submit" disabled={busyId === ord.id}>
+                        Submit Request
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {ord.status !== "Cancelled" && (
                   <div className="timeline">

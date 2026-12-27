@@ -401,9 +401,14 @@ async function callGemini(payload, timeoutMs = 22_000) {
 // =============================================================
 // 1. AI PERSONAL STYLIST WITH FUNCTION CALLING
 // =============================================================
-async function runStylistChat({ message, catalog, trackOrderFn, getPromosFn }) {
+async function runStylistChat({ message, catalog, userContext = null, trackOrderFn, getPromosFn }) {
   const raw = String(message || "").trim();
   const q = raw.toLowerCase();
+
+  // Format AI Fit & Wardrobe Memory context if user is signed in
+  const memoryLine = userContext
+    ? `Signed-in shopper memory: name=${userContext.name}, preferredFit=${userContext.fit || "regular"}, heightCm=${userContext.heightCm || "unknown"}, weightKg=${userContext.weightKg || "unknown"}, favoriteDept=${userContext.favoriteCategory || "any"}, pastPurchasedSizes=${(userContext.pastSizes || []).join(", ") || "none"}.`
+    : "Shopper is browsing as a guest.";
 
   // Try Gemini Function Calling when API key is configured
   if (GEMINI_API_KEY()) {
@@ -460,7 +465,7 @@ async function runStylistChat({ message, catalog, trackOrderFn, getPromosFn }) {
       parts: [
         {
           text:
-            "You are Aayush Stylist, a warm, concise luxury fashion concierge for Aayush Fashion (India, prices in ₹ INR). Reply naturally in Hinglish if user writes Hinglish, else crisp English. Use the provided tools for real catalog, outfits, promos, and order tracking. Never invent products or order statuses. Keep replies under 3 short sentences."
+            `You are Aayush Stylist, a warm, concise luxury fashion concierge for Aayush Fashion (India, prices in ₹ INR). Reply naturally in Hinglish if user writes Hinglish, else crisp English. Use the provided tools for real catalog, outfits, promos, and order tracking. Never invent products or order statuses. Keep replies under 3 short sentences. ${memoryLine}`
         }
       ]
     };
@@ -629,9 +634,29 @@ async function runStylistChat({ message, catalog, trackOrderFn, getPromosFn }) {
     }
   }
 
-  if (/(size|fit|measurement|height|weight)/.test(q)) {
+  if (/(size|fit|measurement|height|weight|last)/.test(q)) {
+    if (userContext && (userContext.heightCm || userContext.weightKg || userContext.pastSizes?.length)) {
+      const rec =
+        userContext.heightCm && userContext.weightKg
+          ? recommendSize({
+              heightCm: userContext.heightCm,
+              weightKg: userContext.weightKg,
+              fit: userContext.fit || "regular",
+              category: userContext.favoriteCategory || "Men"
+            })
+          : null;
+      const pastTxt = userContext.pastSizes?.length
+        ? ` Your past orders show size(s): ${userContext.pastSizes.slice(0, 3).join(", ")}.`
+        : "";
+      const recTxt = rec ? ` Based on your saved profile (${userContext.heightCm} cm, ${userContext.weightKg} kg, ${userContext.fit} fit), I recommend **${rec.recommendedSize}** (${rec.confidence}% match).` : "";
+      return {
+        reply: `From your Wardrobe Memory:${recTxt}${pastTxt} Open any product's Quick View to confirm!`,
+        actions: [{ label: "Open My Profile", type: "view", value: "profile" }],
+        aiMode: "smart-engine"
+      };
+    }
     return {
-      reply: "Kisi bhi product par Quick View kholo aur 'Find My Size' AI tool use karo — apni height, weight & fit preference daal kar exact size recommendation paao!",
+      reply: "Open any product's Quick View and tap 'Find My Size' — or save your height, weight & fit in My Profile so I remember it automatically!",
       actions: [{ label: "Browse Catalog", type: "category", value: "All" }],
       aiMode: "smart-engine"
     };

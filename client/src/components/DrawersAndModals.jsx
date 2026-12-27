@@ -1024,25 +1024,35 @@ export function CheckoutModal({
   const [confirmed, setConfirmed] = useState(null);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [idemKey, setIdemKey] = useState("");
+  const [usePoints, setUsePoints] = useState(false);
+  const [selectedAddrId, setSelectedAddrId] = useState("");
 
   useEffect(() => {
     if (open) {
       setConfirmed(null);
       setInvoiceOpen(false);
       setError("");
+      setUsePoints(false);
       setSandboxSession(null);
       setIdemKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
       if (user) {
         setName(user.name);
         setEmail(user.email);
         if (user.phone) setPhone(user.phone);
-        if (user.address?.city || user.address?.pincode) {
-          const cityPin = [user.address.city, user.address.pincode].filter(Boolean).join(" - ");
-          if (cityPin) setCity(cityPin);
-        }
-        if (user.address?.street) {
-          const fullAddr = [user.address.street, user.address.state].filter(Boolean).join(", ");
-          if (fullAddr) setAddress(fullAddr);
+        const defAddr = (user.addresses || []).find((a) => a.isDefault) || (user.addresses || [])[0];
+        if (defAddr) {
+          setSelectedAddrId(defAddr.id);
+          setCity([defAddr.city, defAddr.pincode].filter(Boolean).join(" - "));
+          setAddress([defAddr.street, defAddr.state].filter(Boolean).join(", "));
+        } else {
+          if (user.address?.city || user.address?.pincode) {
+            const cityPin = [user.address.city, user.address.pincode].filter(Boolean).join(" - ");
+            if (cityPin) setCity(cityPin);
+          }
+          if (user.address?.street) {
+            const fullAddr = [user.address.street, user.address.state].filter(Boolean).join(", ");
+            if (fullAddr) setAddress(fullAddr);
+          }
         }
       }
       apiRequest("/api/payments/config")
@@ -1059,7 +1069,10 @@ export function CheckoutModal({
   const rate = useBundle ? 0.1 : promoRateVal;
   const discountLabel = useBundle ? "Complete Look (10% Off)" : `Promo (${promoCode})`;
   const discount = Math.round(subtotal * rate);
-  const after = Math.max(0, subtotal - discount);
+  const afterDiscount = Math.max(0, subtotal - discount);
+  const maxRedeemablePts = user ? Math.min(user.rewardsPoints || 0, Math.floor(afterDiscount * 0.25)) : 0;
+  const pointsApplied = usePoints ? maxRedeemablePts : 0;
+  const after = Math.max(0, afterDiscount - pointsApplied);
   const shipping = after >= FREE_SHIPPING ? 0 : 149;
   const total = after + shipping;
 
@@ -1071,7 +1084,8 @@ export function CheckoutModal({
         items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
         customer: { name, email, phone, city, address },
         paymentMethod: "cod",
-        promoCode
+        promoCode,
+        redeemPoints: pointsApplied
       }
     });
     setConfirmed(data.order);
@@ -1165,7 +1179,8 @@ export function CheckoutModal({
         body: {
           items: cart.map((i) => ({ id: i.product.id, size: i.size, qty: i.qty })),
           customer: { name, email, phone, city, address },
-          promoCode
+          promoCode,
+          redeemPoints: pointsApplied
         }
       });
 
@@ -1281,6 +1296,28 @@ export function CheckoutModal({
                     </div>
                     <h2 className="modal-title">Checkout</h2>
                     <form onSubmit={submit}>
+                      {user?.addresses?.length > 0 && (
+                        <div style={{ marginBottom: "0.95rem" }}>
+                          <p className="field-label">Saved Addresses</p>
+                          <div className="saved-addr-picker">
+                            {user.addresses.map((a) => (
+                              <button
+                                key={a.id}
+                                type="button"
+                                className={`saved-addr-pill ${selectedAddrId === a.id ? "active" : ""}`}
+                                onClick={() => {
+                                  setSelectedAddrId(a.id);
+                                  setCity([a.city, a.pincode].filter(Boolean).join(" - "));
+                                  setAddress([a.street, a.state].filter(Boolean).join(", "));
+                                }}
+                              >
+                                <strong>{a.label}</strong>
+                                <span>{a.city}{a.pincode ? ` - ${a.pincode}` : ""}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <div className="form-grid">
                         <div className="form-field">
                           <label>Full Name</label>
@@ -1341,6 +1378,24 @@ export function CheckoutModal({
                           <div className="total-row discount-row">
                             <span>{discountLabel}</span>
                             <span>-{formatINR(discount)}</span>
+                          </div>
+                        )}
+                        {maxRedeemablePts > 0 && (
+                          <label className="rewards-redeem-toggle">
+                            <input
+                              type="checkbox"
+                              checked={usePoints}
+                              onChange={(e) => setUsePoints(e.target.checked)}
+                            />
+                            <span>
+                              Redeem <strong>{maxRedeemablePts} Aayush Points</strong> (-{formatINR(maxRedeemablePts)})
+                            </span>
+                          </label>
+                        )}
+                        {pointsApplied > 0 && (
+                          <div className="total-row discount-row">
+                            <span>Rewards Redeemed</span>
+                            <span>-{formatINR(pointsApplied)}</span>
                           </div>
                         )}
                         <div className="total-row">

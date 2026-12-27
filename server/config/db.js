@@ -102,9 +102,27 @@ function serializeOrder(doc) {
     promoCode: o.promoCode,
     subtotal: o.subtotal,
     discount: o.discount,
+    pointsRedeemed: o.pointsRedeemed || 0,
+    pointsEarned: o.pointsEarned || 0,
     shippingFee: o.shippingFee,
     total: o.total,
     status: o.status,
+    cancelledAt: o.cancelledAt ? new Date(o.cancelledAt).toLocaleString("en-IN") : null,
+    cancelReason: o.cancelReason || null,
+    returnRequest: o.returnRequest?.status
+      ? {
+          type: o.returnRequest.type,
+          reason: o.returnRequest.reason,
+          status: o.returnRequest.status,
+          requestedAt: o.returnRequest.requestedAt
+            ? new Date(o.returnRequest.requestedAt).toLocaleString("en-IN")
+            : null,
+          resolvedAt: o.returnRequest.resolvedAt
+            ? new Date(o.returnRequest.resolvedAt).toLocaleString("en-IN")
+            : null,
+          adminNote: o.returnRequest.adminNote || ""
+        }
+      : null,
     createdAt: o.createdAt ? new Date(o.createdAt).toLocaleString("en-IN") : "",
     items: o.items || []
   };
@@ -119,6 +137,7 @@ function serializeReview(doc) {
     product_name: r.productName,
     rating: r.rating,
     quote: r.quote,
+    verifiedPurchase: Boolean(r.verifiedPurchase),
     createdAt: r.createdAt
   };
 }

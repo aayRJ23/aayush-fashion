@@ -3,8 +3,10 @@ const FREE_SHIPPING_THRESHOLD = 2999;
 const SHIPPING_FEE = 149;
 const BUNDLE_MIN_CATEGORIES = 3;
 const BUNDLE_DISCOUNT_RATE = 0.1;
+const REWARDS_EARN_RATE = 0.05; // 5% rewards earned on every order
+const REWARDS_MAX_REDEEM_RATIO = 0.25; // max 25% of order payable via points
 
-function computeOrderTotals(lineItems, promoRate = 0) {
+function computeOrderTotals(lineItems, promoRate = 0, pointsToRedeem = 0) {
   const safePromoRate = Math.min(0.8, Math.max(0, Number(promoRate) || 0));
   const items = lineItems || [];
 
@@ -27,12 +29,18 @@ function computeOrderTotals(lineItems, promoRate = 0) {
 
   const discount = Math.round(subtotal * effectiveRate);
   const afterDiscount = Math.max(0, subtotal - discount);
-  const shippingFee = subtotal === 0 || afterDiscount >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
-  const total = afterDiscount + shippingFee;
+  const maxRedeemable = Math.floor(afterDiscount * REWARDS_MAX_REDEEM_RATIO);
+  const pointsRedeemed = Math.min(maxRedeemable, Math.max(0, Math.floor(Number(pointsToRedeem) || 0)));
+  const afterPoints = Math.max(0, afterDiscount - pointsRedeemed);
+  const shippingFee = subtotal === 0 || afterPoints >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEE;
+  const total = afterPoints + shippingFee;
+  const pointsEarned = Math.floor(total * REWARDS_EARN_RATE);
 
   return {
     subtotal,
     discount,
+    pointsRedeemed,
+    pointsEarned,
     discountType,
     bundleEligible,
     bundleDiscountPercent: bundleEligible ? Math.round(BUNDLE_DISCOUNT_RATE * 100) : 0,
@@ -48,5 +56,7 @@ module.exports = {
   SHIPPING_FEE,
   BUNDLE_MIN_CATEGORIES,
   BUNDLE_DISCOUNT_RATE,
+  REWARDS_EARN_RATE,
+  REWARDS_MAX_REDEEM_RATIO,
   computeOrderTotals
 };

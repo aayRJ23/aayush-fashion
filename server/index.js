@@ -15,7 +15,8 @@ const {
   PromoCode,
   PriceStockAlert,
   IdempotencyKey,
-  OtpCode
+  OtpCode,
+  AdminAuditLog
 } = require("./models");
 const {
   connectDB,
@@ -34,7 +35,8 @@ const {
   getEmailProvider,
   sendOtpEmail,
   sendOrderConfirmationEmail,
-  sendProductAlertEmail
+  sendProductAlertEmail,
+  sendAbandonedCartEmail
 } = require("./services/email");
 const {
   OTP_TTL_SECONDS,
@@ -146,7 +148,8 @@ async function prepareOrderInput(body) {
   }
   const totals = computeOrderTotals(
     resolvedItems.map((r) => ({ unitPrice: r.prod.price, qty: r.qty, category: r.prod.category })),
-    promoRate
+    promoRate,
+    body?.redeemPoints || 0
   );
 
   return {
@@ -165,10 +168,64 @@ async function prepareOrderInput(body) {
     discountType: totals.discountType,
     subtotal: totals.subtotal,
     discount: totals.discount,
+    pointsRedeemed: totals.pointsRedeemed,
+    pointsEarned: totals.pointsEarned,
     shippingFee: totals.shippingFee,
     total: totals.total,
     orderCode: "AF-" + crypto.randomInt(100000, 999999)
   };
+}
+
+async function restoreOrderStock(orderItems) {
+  for (const item of orderItems || []) {
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    await Product.updateOne({ code: item.productId }, { $inc: { stock: qty } });
+  }
+}
+
+async function logAdminAction(req, action, target = "", details = "") {
+  try {
+    if (!req?.user) return;
+    await AdminAuditLog.create({
+      adminId: req.user.id,
+      adminEmail: req.user.email,
+      adminName: req.user.name,
+      action,
+      target: String(target || "").slice(0, 120),
+      details: String(details || "").slice(0, 260)
+    });
+  } catch {
+    // never fail primary action due to audit write
+  }
+}
+
+async function applyOrderRewards(userId, order) {
+  if (!userId || !mongoose.Types.ObjectId.isValid(userId)) return;
+  const user = await User.findById(userId);
+  if (!user) return;
+  if (order.pointsRedeemed > 0) {
+    const deduct = Math.min(user.rewardsPoints || 0, order.pointsRedeemed);
+    user.rewardsPoints = Math.max(0, (user.rewardsPoints || 0) - deduct);
+    user.rewardsHistory.unshift({
+      type: "redeem",
+      points: deduct,
+      orderCode: order.orderCode,
+      note: `Redeemed on #${order.orderCode}`
+    });
+  }
+  if (order.pointsEarned > 0) {
+    user.rewardsPoints = (user.rewardsPoints || 0) + order.pointsEarned;
+    user.rewardsHistory.unshift({
+      type: "earn",
+      points: order.pointsEarned,
+      orderCode: order.orderCode,
+      note: `5% earned on #${order.orderCode}`
+    });
+  }
+  user.savedCart = [];
+  user.cartUpdatedAt = null;
+  if (user.rewardsHistory.length > 30) user.rewardsHistory = user.rewardsHistory.slice(0, 30);
+  await user.save();
 }
 
 // Atomic conditional stock decrement with rollback on partial failure
@@ -271,6 +328,18 @@ function serializeUser(u) {
       weightKg: doc.styleProfile?.weightKg ?? null,
       favoriteCategory: doc.styleProfile?.favoriteCategory || ""
     },
+    addresses: (doc.addresses || []).map((a) => ({
+      id: String(a._id),
+      label: a.label || "Home",
+      street: a.street || "",
+      city: a.city || "",
+      state: a.state || "",
+      pincode: a.pincode || "",
+      isDefault: Boolean(a.isDefault)
+    })),
+    wishlist: doc.wishlist || [],
+    rewardsPoints: doc.rewardsPoints || 0,
+    rewardsHistory: (doc.rewardsHistory || []).slice(0, 12),
     createdAt: doc.createdAt || null
   };
 }
@@ -283,7 +352,7 @@ async function authOptional(req, _res, next) {
       const payload = verifyToken(header.slice(7));
       if (payload?.sub && mongoose.Types.ObjectId.isValid(payload.sub)) {
         const user = await User.findById(payload.sub)
-          .select("name email role authProvider phone address styleProfile createdAt")
+          .select("name email role authProvider phone address styleProfile addresses wishlist rewardsPoints rewardsHistory createdAt")
           .lean();
         if (user) {
           req.user = serializeUser(user);
@@ -737,8 +806,17 @@ app.delete("/api/alerts/:id", requireAuth, async (req, res) => {
 // =============================================================
 // REVIEWS & NEWSLETTER
 // =============================================================
-app.get("/api/reviews", async (_req, res) => {
-  const rows = await Review.find().sort({ createdAt: -1 }).limit(12).lean();
+app.get("/api/reviews", async (req, res) => {
+  const filter = {};
+  const ratingParam = Number(req.query.rating);
+  if (Number.isInteger(ratingParam) && ratingParam >= 1 && ratingParam <= 5) {
+    filter.rating = ratingParam;
+  }
+  const prodName = String(req.query.productName || "").trim();
+  if (prodName) {
+    filter.productName = new RegExp(prodName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  }
+  const rows = await Review.find(filter).sort({ createdAt: -1 }).limit(24).lean();
   res.json({ reviews: rows.map(serializeReview) });
 });
 
@@ -751,15 +829,181 @@ app.post("/api/reviews", requireAuth, async (req, res) => {
   if (quote.length < 10) {
     return res.status(400).json({ error: "Please write at least 10 characters for your review." });
   }
+
+  // Server-side Verified Buyer check against real Order history
+  const hasOrder = await Order.exists({
+    $or: [{ userId: req.user.id }, { customerEmail: req.user.email.toLowerCase() }],
+    status: { $ne: "Cancelled" }
+  });
+
   const created = await Review.create({
     userId: req.user.id,
     name: req.user.name,
     city,
     productName,
     rating,
-    quote
+    quote,
+    verifiedPurchase: Boolean(hasOrder)
   });
   res.status(201).json({ review: serializeReview(created) });
+});
+
+// =============================================================
+// CLOUD WISHLIST, MULTI-ADDRESS BOOK, & CART SYNC
+// =============================================================
+app.get("/api/wishlist", requireAuth, async (req, res) => {
+  const user = await User.findById(req.user.id).select("wishlist").lean();
+  const codes = user?.wishlist || [];
+  if (!codes.length) return res.json({ items: [], codes: [] });
+  const docs = await Product.find({ code: { $in: codes } }).lean();
+  res.json({ items: docs.map(serializeProduct), codes });
+});
+
+app.post("/api/wishlist/toggle", requireAuth, async (req, res) => {
+  const productCode = String(req.body?.productId || req.body?.code || "").trim();
+  if (!productCode) return res.status(400).json({ error: "Product ID is required." });
+  const user = await User.findById(req.user.id);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+
+  const exists = (user.wishlist || []).includes(productCode);
+  if (exists) user.wishlist = user.wishlist.filter((id) => id !== productCode);
+  else user.wishlist = [...(user.wishlist || []), productCode].slice(0, 60);
+  await user.save();
+
+  const docs = await Product.find({ code: { $in: user.wishlist } }).lean();
+  res.json({ saved: !exists, codes: user.wishlist, items: docs.map(serializeProduct) });
+});
+
+app.get("/api/profile/addresses", requireAuth, async (req, res) => {
+  const user = await User.findById(req.user.id).select("addresses").lean();
+  res.json({
+    addresses: (user?.addresses || []).map((a) => ({
+      id: String(a._id),
+      label: a.label,
+      street: a.street,
+      city: a.city,
+      state: a.state,
+      pincode: a.pincode,
+      isDefault: Boolean(a.isDefault)
+    }))
+  });
+});
+
+app.post("/api/profile/addresses", requireAuth, async (req, res) => {
+  const b = req.body || {};
+  const street = String(b.street || "").trim().slice(0, 180);
+  const city = String(b.city || "").trim().slice(0, 80);
+  const state = String(b.state || "").trim().slice(0, 60);
+  const pincode = String(b.pincode || "").trim().slice(0, 12);
+  const label = String(b.label || "Home").trim().slice(0, 24);
+  if (!street || !city) {
+    return res.status(400).json({ error: "Street address and city are required." });
+  }
+  const user = await User.findById(req.user.id);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+
+  const makeDefault = Boolean(b.isDefault) || (user.addresses || []).length === 0;
+  if (makeDefault) {
+    (user.addresses || []).forEach((a) => { a.isDefault = false; });
+  }
+  user.addresses.push({ label, street, city, state, pincode, isDefault: makeDefault });
+  if (makeDefault) {
+    user.address = { street, city, state, pincode };
+  }
+  await user.save();
+  res.status(201).json({ user: serializeUser(user) });
+});
+
+app.delete("/api/profile/addresses/:addrId", requireAuth, async (req, res) => {
+  const user = await User.findById(req.user.id);
+  if (!user) return res.status(404).json({ error: "Account not found." });
+  user.addresses = (user.addresses || []).filter((a) => String(a._id) !== req.params.addrId);
+  if (user.addresses.length && !user.addresses.some((a) => a.isDefault)) {
+    user.addresses[0].isDefault = true;
+  }
+  await user.save();
+  res.json({ user: serializeUser(user) });
+});
+
+app.post("/api/cart/sync", requireAuth, async (req, res) => {
+  const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : [];
+  await User.updateOne(
+    { _id: req.user.id },
+    {
+      $set: {
+        savedCart: items.map((i) => ({
+          productId: String(i.product?.id || i.productId || ""),
+          name: String(i.product?.name || i.name || "").slice(0, 100),
+          price: Number(i.product?.price || i.price || 0),
+          image: String(i.product?.image || i.image || ""),
+          size: String(i.size || "One Size"),
+          qty: Math.max(1, Math.min(20, Math.floor(Number(i.qty) || 1)))
+        })),
+        cartUpdatedAt: items.length ? new Date() : null
+      }
+    }
+  );
+  res.json({ ok: true });
+});
+
+// Customer order cancel (atomic stock restock) & return/exchange requests
+app.post("/api/orders/:id/cancel", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid order ID." });
+  }
+  const order = await Order.findById(req.params.id);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  const owns =
+    String(order.userId || "") === req.user.id ||
+    order.customerEmail.toLowerCase() === req.user.email.toLowerCase() ||
+    req.user.role === "admin";
+  if (!owns) return res.status(403).json({ error: "Not authorized to cancel this order." });
+  if (!["Placed", "Packed"].includes(order.status)) {
+    return res.status(400).json({ error: "Only Placed or Packed orders can be cancelled." });
+  }
+  order.status = "Cancelled";
+  order.cancelledAt = new Date();
+  order.cancelReason = String(req.body?.reason || "Cancelled by customer").slice(0, 160);
+  await order.save();
+  await restoreOrderStock(order.items);
+  const serialized = serializeOrder(order);
+  broadcastOrderEvent("order_updated", { ...serialized, userId: order.userId });
+  res.json({ ok: true, order: serialized, message: "Order cancelled and stock restored." });
+});
+
+app.post("/api/orders/:id/return", requireAuth, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid order ID." });
+  }
+  const order = await Order.findById(req.params.id);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  const owns =
+    String(order.userId || "") === req.user.id ||
+    order.customerEmail.toLowerCase() === req.user.email.toLowerCase();
+  if (!owns) return res.status(403).json({ error: "Not authorized for this order." });
+  if (order.status !== "Delivered") {
+    return res.status(400).json({ error: "Returns/exchanges are available after delivery." });
+  }
+  const type = req.body?.type === "exchange" ? "exchange" : "return";
+  const reason = String(req.body?.reason || "").trim().slice(0, 200);
+  if (reason.length < 5) {
+    return res.status(400).json({ error: "Please share a short reason for your request." });
+  }
+  order.returnRequest = {
+    type,
+    reason,
+    status: "Pending",
+    requestedAt: new Date(),
+    resolvedAt: null,
+    adminNote: ""
+  };
+  await order.save();
+  const serialized = serializeOrder(order);
+  broadcastAdminAlert("return_requested", {
+    orderCode: order.orderCode,
+    message: `${type.toUpperCase()} requested for #${order.orderCode}`
+  });
+  res.json({ ok: true, order: serialized, message: `${type.toUpperCase()} request submitted.` });
 });
 
 app.post("/api/newsletter", async (req, res) => {
@@ -989,6 +1233,7 @@ app.post("/api/payments/razorpay/verify", async (req, res) => {
 
   if (updated) {
     const stockRes = await decrementOrderStock(updated.items);
+    if (updated.userId) applyOrderRewards(updated.userId, updated).catch(() => {});
     const serialized = serializeOrder(updated);
     sendOrderConfirmationEmail(serialized).catch(() => {});
     broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
@@ -1075,11 +1320,17 @@ app.post("/api/orders", async (req, res) => {
     promoCode: prep.promoCode,
     subtotal: prep.subtotal,
     discount: prep.discount,
+    pointsRedeemed: req.user ? Math.min(req.user.rewardsPoints || 0, prep.pointsRedeemed || 0) : 0,
+    pointsEarned: prep.pointsEarned || 0,
     shippingFee: prep.shippingFee,
     total: prep.total,
     status: "Placed",
     items: orderItems
   });
+
+  if (req.user) {
+    applyOrderRewards(req.user.id, order).catch(() => {});
+  }
 
   const serialized = serializeOrder(order);
   const responseBody = { order: serialized };
@@ -1140,7 +1391,11 @@ app.get("/api/promos/validate/:code", async (req, res) => {
 // =============================================================
 // ADMIN STUDIO APIS (ROLE PROTECTED)
 // =============================================================
-app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
+app.get("/api/admin/stats", requireAdmin, async (req, res) => {
+  const daysParam = String(req.query.days || "all").toLowerCase();
+  const days = ["7", "30", "90"].includes(daysParam) ? Number(daysParam) : null;
+  const dateFilter = days ? { createdAt: { $gte: new Date(Date.now() - days * 86_400_000) } } : {};
+
   const [
     revAgg,
     ordersCount,
@@ -1151,21 +1406,35 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     lowStockDocs,
     statusAgg,
     allOrders,
-    allProducts
+    allProducts,
+    pendingReturnsCount
   ] = await Promise.all([
     Order.aggregate([
-      { $match: { status: { $ne: "Cancelled" }, paymentStatus: { $nin: ["Pending", "Failed"] } } },
+      {
+        $match: {
+          ...dateFilter,
+          status: { $ne: "Cancelled" },
+          paymentStatus: { $nin: ["Pending", "Failed"] }
+        }
+      },
       { $group: { _id: null, total: { $sum: "$total" }, count: { $sum: 1 } } }
     ]),
-    Order.countDocuments(),
+    Order.countDocuments(dateFilter),
     Product.countDocuments(),
     User.countDocuments(),
     Newsletter.countDocuments(),
     Review.countDocuments(),
     Product.find({ stock: { $lte: 26 } }).sort({ stock: 1 }).limit(6).lean(),
-    Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
-    Order.find({ status: { $ne: "Cancelled" }, paymentStatus: { $nin: ["Pending", "Failed"] } }).sort({ createdAt: 1 }).lean(),
-    Product.find().lean()
+    Order.aggregate([{ $match: dateFilter }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+    Order.find({
+      ...dateFilter,
+      status: { $ne: "Cancelled" },
+      paymentStatus: { $nin: ["Pending", "Failed"] }
+    })
+      .sort({ createdAt: 1 })
+      .lean(),
+    Product.find().lean(),
+    Order.countDocuments({ "returnRequest.status": "Pending" })
   ]);
 
   const revenue = revAgg[0]?.total || 0;
@@ -1176,10 +1445,13 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
   const prodCatMap = Object.fromEntries(allProducts.map((p) => [p.code, p.category]));
   const catRevenue = { Men: 0, Women: 0, Kids: 0, Footwear: 0, Accessories: 0 };
   const catStock = { Men: 0, Women: 0, Kids: 0, Footwear: 0, Accessories: 0 };
+  const dailyMap = {};
   for (const p of allProducts) {
     if (catStock[p.category] !== undefined) catStock[p.category] += p.stock || 0;
   }
   for (const ord of allOrders) {
+    const dayKey = ord.createdAt ? new Date(ord.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "Today";
+    dailyMap[dayKey] = (dailyMap[dayKey] || 0) + (ord.total || 0);
     for (const item of ord.items || []) {
       const cat = prodCatMap[item.productId];
       if (cat && catRevenue[cat] !== undefined) {
@@ -1187,6 +1459,7 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
       }
     }
   }
+  const dailyRevenue = Object.entries(dailyMap).slice(-10).map(([date, amount]) => ({ date, amount }));
 
   // Recent 6 orders for overview widget
   const recentOrders = [...allOrders].reverse().slice(0, 5).map(serializeOrder);
@@ -1198,6 +1471,7 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
   }
 
   res.json({
+    range: days ? `${days}d` : "all",
     revenue,
     avgOrderValue,
     ordersCount,
@@ -1205,13 +1479,91 @@ app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     usersCount,
     newsletterCount,
     reviewsCount,
+    pendingReturnsCount,
     lowStock: lowStockDocs.map(serializeProduct),
     byStatus: Object.fromEntries(statusAgg.map((s) => [s._id, s.count])),
     catRevenue,
     catStock,
+    dailyRevenue,
     payMix,
     recentOrders
   });
+});
+
+app.get("/api/admin/audit-logs", requireAdmin, async (_req, res) => {
+  const rows = await AdminAuditLog.find({}).sort({ createdAt: -1 }).limit(120).lean();
+  res.json({
+    logs: rows.map((l) => ({
+      id: String(l._id),
+      adminEmail: l.adminEmail,
+      adminName: l.adminName,
+      action: l.action,
+      target: l.target,
+      details: l.details,
+      createdAt: l.createdAt ? new Date(l.createdAt).toLocaleString("en-IN") : ""
+    }))
+  });
+});
+
+app.get("/api/admin/abandoned-carts", requireAdmin, async (_req, res) => {
+  const rows = await User.find({ "savedCart.0": { $exists: true } })
+    .select("name email savedCart cartUpdatedAt cartReminderSentAt")
+    .sort({ cartUpdatedAt: -1 })
+    .limit(50)
+    .lean();
+  res.json({
+    carts: rows.map((u) => ({
+      userId: String(u._id),
+      name: u.name,
+      email: u.email,
+      itemCount: (u.savedCart || []).reduce((s, i) => s + (i.qty || 1), 0),
+      totalValue: (u.savedCart || []).reduce((s, i) => s + (i.price || 0) * (i.qty || 1), 0),
+      items: u.savedCart || [],
+      updatedAt: u.cartUpdatedAt ? new Date(u.cartUpdatedAt).toLocaleString("en-IN") : "",
+      reminderSentAt: u.cartReminderSentAt ? new Date(u.cartReminderSentAt).toLocaleString("en-IN") : null
+    }))
+  });
+});
+
+app.post("/api/admin/abandoned-carts/remind", requireAdmin, async (req, res) => {
+  const userId = String(req.body?.userId || "");
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    return res.status(400).json({ error: "Invalid user ID." });
+  }
+  const user = await User.findById(userId);
+  if (!user || !(user.savedCart || []).length) {
+    return res.status(404).json({ error: "Abandoned cart not found." });
+  }
+  const emailRes = await sendAbandonedCartEmail(user.email, user.name, user.savedCart);
+  user.cartReminderSentAt = new Date();
+  await user.save();
+  await logAdminAction(req, "CART_REMINDER_SENT", user.email, `${user.savedCart.length} item(s)`);
+  res.json({
+    ok: emailRes.sent,
+    message: emailRes.sent ? `Reminder email sent to ${user.email}` : emailRes.status
+  });
+});
+
+app.patch("/api/admin/orders/:id/return", requireAdmin, async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: "Invalid order ID." });
+  }
+  const decision = req.body?.decision === "Approved" ? "Approved" : "Rejected";
+  const order = await Order.findById(req.params.id);
+  if (!order || !order.returnRequest?.status) {
+    return res.status(404).json({ error: "Return request not found." });
+  }
+  order.returnRequest.status = decision;
+  order.returnRequest.resolvedAt = new Date();
+  order.returnRequest.adminNote = String(req.body?.adminNote || "").slice(0, 160);
+  if (decision === "Approved" && order.returnRequest.type === "return") {
+    await restoreOrderStock(order.items);
+  }
+  await order.save();
+  await logAdminAction(req, `RETURN_${decision.toUpperCase()}`, order.orderCode, order.returnRequest.type);
+  const serialized = serializeOrder(order);
+  broadcastOrderEvent("order_updated", { ...serialized, userId: order.userId });
+  res.json({ ok: true, order: serialized });
 });
 
 app.get("/api/admin/orders", requireAdmin, async (_req, res) => {
@@ -1375,6 +1727,7 @@ app.patch("/api/admin/orders/:id/status", requireAdmin, async (req, res) => {
   }
   const updated = await Order.findByIdAndUpdate(req.params.id, { status }, { new: true }).lean();
   if (!updated) return res.status(404).json({ error: "Order not found." });
+  await logAdminAction(req, "ORDER_STATUS_UPDATED", updated.orderCode, `Marked ${status}`);
   const serialized = serializeOrder(updated);
   broadcastOrderEvent("order_updated", { ...serialized, userId: updated.userId });
   res.json({ order: serialized });
@@ -1407,6 +1760,7 @@ app.post("/api/admin/products", requireAdmin, async (req, res) => {
     description: String(b.description || "Curated atelier release from Aayush Fashion.").trim(),
     stock: Math.max(0, Math.floor(Number(b.stock) || 20))
   });
+  await logAdminAction(req, "PRODUCT_CREATED", created.code, `${created.name} (₹${created.price})`);
   res.status(201).json({ product: serializeProduct(created) });
 });
 
@@ -1428,12 +1782,14 @@ app.put("/api/admin/products/:id", requireAdmin, async (req, res) => {
   if (b.description !== undefined) existing.description = String(b.description).trim();
   await existing.save();
   const alertsTriggered = await checkAndTriggerAlerts(existing, oldPrice, oldStock);
+  await logAdminAction(req, "PRODUCT_UPDATED", existing.code, `${existing.name} (₹${existing.price}, stock ${existing.stock})`);
   res.json({ product: serializeProduct(existing), alertsTriggered });
 });
 
 app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
   const del = await Product.deleteOne({ code: req.params.id });
   if (del.deletedCount === 0) return res.status(404).json({ error: "Product not found." });
+  await logAdminAction(req, "PRODUCT_DELETED", req.params.id, "Removed from catalog");
   res.json({ ok: true });
 });
 
@@ -1626,9 +1982,31 @@ app.post("/api/chat", aiLimiter, async (req, res) => {
   const prodDocs = await Product.find({}).sort({ rating: -1 }).lean();
   const catalog = prodDocs.map(serializeProduct);
 
+  let userContext = null;
+  if (req.user) {
+    const pastOrders = await Order.find({
+      $or: [{ userId: req.user.id }, { customerEmail: req.user.email.toLowerCase() }],
+      status: { $ne: "Cancelled" }
+    })
+      .select("items")
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .lean();
+    const pastSizes = [...new Set(pastOrders.flatMap((o) => (o.items || []).map((i) => i.size)).filter(Boolean))];
+    userContext = {
+      name: req.user.name,
+      fit: req.user.styleProfile?.fit || "regular",
+      heightCm: req.user.styleProfile?.heightCm || null,
+      weightKg: req.user.styleProfile?.weightKg || null,
+      favoriteCategory: req.user.styleProfile?.favoriteCategory || "",
+      pastSizes
+    };
+  }
+
   const response = await runStylistChat({
     message: raw,
     catalog,
+    userContext,
     trackOrderFn: async (code) => {
       const clean = String(code || "").replace(/^#/, "").trim().toUpperCase();
       const row = await Order.findOne({ orderCode: clean }).lean();

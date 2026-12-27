@@ -253,11 +253,40 @@ async function sendProductAlertEmail(alert, product, oldPrice) {
   return sendEmail({ to: alert.email, subject, html, text });
 }
 
+async function sendAbandonedCartEmail(userEmail, userName, items = []) {
+  const listHtml = items
+    .slice(0, 5)
+    .map(
+      (i) =>
+        `<tr><td style="padding:6px 0;border-bottom:1px solid #eee">${i.name} (${i.size || "One Size"}) &times; ${i.qty || 1}</td><td style="padding:6px 0;border-bottom:1px solid #eee;text-align:right">₹${Number(
+          (i.price || 0) * (i.qty || 1)
+        ).toLocaleString("en-IN")}</td></tr>`
+    )
+    .join("");
+
+  const html = `
+    <div style="font-family:'Helvetica Neue',Arial,sans-serif;max-width:520px;margin:0 auto;background:#faf8f5;padding:30px;border:1px solid #e6dfd4;border-radius:14px;color:#161412">
+      <div style="font-family:Georgia,serif;font-size:22px;letter-spacing:0.14em;margin-bottom:12px">AAYUSH <span style="color:#a67c46">FASHION</span></div>
+      <p style="font-size:15px;margin:0 0 12px">Hi ${userName || "there"}, you left ${items.length} curated piece(s) waiting in your bag.</p>
+      <table style="width:100%;font-size:13px;border-collapse:collapse;margin-bottom:16px">${listHtml}</table>
+      <p style="font-size:13px;color:#6b6259;margin:0 0 18px">Use code <strong>AAYUSH20</strong> for 20% off or complete your look across 3+ categories for automatic 10% savings.</p>
+      <a href="https://aayush-fashion.onrender.com" style="display:inline-block;background:#161412;color:#faf8f5;text-decoration:none;padding:12px 24px;border-radius:999px;font-size:13px;font-weight:600">Return to Your Bag</a>
+    </div>
+  `;
+  return sendEmail({
+    to: userEmail,
+    subject: "Your curated pieces are waiting | Aayush Fashion",
+    html,
+    text: `Hi ${userName || "there"}, you left ${items.length} piece(s) in your Aayush Fashion bag. Visit https://aayush-fashion.onrender.com to complete your order.`
+  });
+}
+
 module.exports = {
   isEmailConfigured,
   getEmailProvider,
   sendEmail,
   sendOtpEmail,
   sendOrderConfirmationEmail,
-  sendProductAlertEmail
+  sendProductAlertEmail,
+  sendAbandonedCartEmail
 };
