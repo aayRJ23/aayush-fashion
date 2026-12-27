@@ -105,6 +105,7 @@ function serializeOrder(doc) {
     pointsRedeemed: o.pointsRedeemed || 0,
     pointsEarned: o.pointsEarned || 0,
     shippingFee: o.shippingFee,
+    codFee: o.codFee || 0,
     total: o.total,
     status: o.status,
     cancelledAt: o.cancelledAt ? new Date(o.cancelledAt).toLocaleString("en-IN") : null,

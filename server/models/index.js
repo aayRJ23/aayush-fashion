@@ -145,6 +145,7 @@ const orderSchema = new mongoose.Schema(
     pointsRedeemed: { type: Number, default: 0 },
     pointsEarned: { type: Number, default: 0 },
     shippingFee: { type: Number, default: 0 },
+    codFee: { type: Number, default: 0 },
     total: { type: Number, required: true },
     status: {
       type: String,

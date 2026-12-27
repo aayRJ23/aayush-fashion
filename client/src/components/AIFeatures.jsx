@@ -493,6 +493,12 @@ export function InvoiceModal({ order, onClose }) {
                   <span>Shipping</span>
                   <span>{order.shippingFee === 0 ? "Free" : formatINR(order.shippingFee)}</span>
                 </div>
+                {order.codFee > 0 && (
+                  <div className="total-row">
+                    <span>COD Handling Fee</span>
+                    <span>{formatINR(order.codFee)}</span>
+                  </div>
+                )}
                 <div className="total-row grand-total">
                   <span>Grand Total</span>
                   <span>{formatINR(order.total)}</span>

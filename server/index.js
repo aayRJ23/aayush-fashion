@@ -149,7 +149,8 @@ async function prepareOrderInput(body) {
   const totals = computeOrderTotals(
     resolvedItems.map((r) => ({ unitPrice: r.prod.price, qty: r.qty, category: r.prod.category })),
     promoRate,
-    body?.redeemPoints || 0
+    body?.redeemPoints || 0,
+    body?.paymentMethod || "razorpay"
   );
 
   return {
@@ -171,6 +172,7 @@ async function prepareOrderInput(body) {
     pointsRedeemed: totals.pointsRedeemed,
     pointsEarned: totals.pointsEarned,
     shippingFee: totals.shippingFee,
+    codFee: totals.codFee,
     total: totals.total,
     orderCode: "AF-" + crypto.randomInt(100000, 999999)
   };
@@ -1323,6 +1325,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     pointsRedeemed: req.user ? Math.min(req.user.rewardsPoints || 0, prep.pointsRedeemed || 0) : 0,
     pointsEarned: prep.pointsEarned || 0,
     shippingFee: prep.shippingFee,
+    codFee: safeMethod === "cod" ? prep.codFee || 0 : 0,
     total: prep.total,
     status: "Placed",
     items: orderItems

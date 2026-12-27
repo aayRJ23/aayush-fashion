@@ -233,3 +233,19 @@ test("computeOrderTotals caps rewards redemption at 25% and awards 5% points", (
   assert.equal(res.total, 3000); // free shipping above ₹2999
   assert.equal(res.pointsEarned, 150); // 5% of ₹3000
 });
+
+test("computeOrderTotals adds ₹10 COD fee only for non-empty COD orders", () => {
+  const cod = computeOrderTotals([{ unitPrice: 3000, qty: 1, category: "Men" }], 0, 0, "cod");
+  assert.equal(cod.codFee, 10);
+  assert.equal(cod.shippingFee, 0);
+  assert.equal(cod.total, 3010);
+
+  const online = computeOrderTotals([{ unitPrice: 3000, qty: 1, category: "Men" }], 0, 0, "razorpay");
+  assert.equal(online.codFee, 0);
+  assert.equal(online.total, 3000);
+
+  const empty = computeOrderTotals([], 0, 0, "cod");
+  assert.equal(empty.codFee, 0);
+  assert.equal(empty.shippingFee, 0);
+  assert.equal(empty.total, 0);
+});

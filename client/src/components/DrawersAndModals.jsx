@@ -1045,39 +1045,43 @@ export function CheckoutModal({
   const [idemKey, setIdemKey] = useState("");
   const [usePoints, setUsePoints] = useState(false);
   const [selectedAddrId, setSelectedAddrId] = useState("");
+  const wasOpenRef = React.useRef(false);
 
   useEffect(() => {
-    if (open) {
-      setConfirmed(null);
-      setInvoiceOpen(false);
-      setError("");
-      setUsePoints(false);
-      setSandboxSession(null);
-      setIdemKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
-      if (user) {
-        setName(user.name);
-        setEmail(user.email);
-        if (user.phone) setPhone(user.phone);
-        const defAddr = (user.addresses || []).find((a) => a.isDefault) || (user.addresses || [])[0];
-        if (defAddr) {
-          setSelectedAddrId(defAddr.id);
-          setCity([defAddr.city, defAddr.pincode].filter(Boolean).join(" - "));
-          setAddress([defAddr.street, defAddr.state].filter(Boolean).join(", "));
-        } else {
-          if (user.address?.city || user.address?.pincode) {
-            const cityPin = [user.address.city, user.address.pincode].filter(Boolean).join(" - ");
-            if (cityPin) setCity(cityPin);
-          }
-          if (user.address?.street) {
-            const fullAddr = [user.address.street, user.address.state].filter(Boolean).join(", ");
-            if (fullAddr) setAddress(fullAddr);
-          }
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+
+    // Only reset checkout state when modal freshly opens (never wipe confirmation screen on user refresh!)
+    setConfirmed(null);
+    setInvoiceOpen(false);
+    setError("");
+    setUsePoints(false);
+    setSandboxSession(null);
+    setIdemKey(`chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    if (user) {
+      setName(user.name);
+      setEmail(user.email);
+      if (user.phone) setPhone(user.phone);
+      const defAddr = (user.addresses || []).find((a) => a.isDefault) || (user.addresses || [])[0];
+      if (defAddr) {
+        setSelectedAddrId(defAddr.id);
+        setCity([defAddr.city, defAddr.pincode].filter(Boolean).join(" - "));
+        setAddress([defAddr.street, defAddr.state].filter(Boolean).join(", "));
+      } else {
+        if (user.address?.city || user.address?.pincode) {
+          const cityPin = [user.address.city, user.address.pincode].filter(Boolean).join(" - ");
+          if (cityPin) setCity(cityPin);
+        }
+        if (user.address?.street) {
+          const fullAddr = [user.address.street, user.address.state].filter(Boolean).join(", ");
+          if (fullAddr) setAddress(fullAddr);
         }
       }
-      apiRequest("/api/payments/config")
-        .then((cfg) => setPayConfig(cfg))
-        .catch(() => setPayConfig({ mode: "sandbox-test", configured: false }));
     }
+    apiRequest("/api/payments/config")
+      .then((cfg) => setPayConfig(cfg))
+      .catch(() => setPayConfig({ mode: "sandbox-test", configured: false }));
   }, [open, user]);
 
   const subtotal = cart.reduce((s, i) => s + i.product.price * i.qty, 0);
@@ -1092,8 +1096,9 @@ export function CheckoutModal({
   const maxRedeemablePts = user ? Math.min(user.rewardsPoints || 0, Math.floor(afterDiscount * 0.25)) : 0;
   const pointsApplied = usePoints ? maxRedeemablePts : 0;
   const after = Math.max(0, afterDiscount - pointsApplied);
-  const shipping = after >= FREE_SHIPPING ? 0 : 149;
-  const total = after + shipping;
+  const shipping = subtotal === 0 || after >= FREE_SHIPPING ? 0 : 149;
+  const codFee = subtotal > 0 && method === "cod" ? 10 : 0;
+  const total = after + shipping + codFee;
 
   const placeCodOrder = async () => {
     const data = await apiRequest("/api/orders", {
@@ -1305,6 +1310,16 @@ export function CheckoutModal({
                       </button>
                     </div>
                   </div>
+                ) : cart.length === 0 ? (
+                  <div className="checkout-success">
+                    <h2 className="modal-title">Your Bag Is Empty</h2>
+                    <p style={{ color: "var(--text-muted)", margin: "0.5rem auto 1.4rem", maxWidth: 360 }}>
+                      Add pieces from our collection before proceeding to checkout.
+                    </p>
+                    <button className="btn btn-primary" onClick={onClose}>
+                      Continue Shopping
+                    </button>
+                  </div>
                 ) : (
                   <div className="modal-pad">
                     <div className="demo-banner">
@@ -1383,7 +1398,7 @@ export function CheckoutModal({
                           <Banknote size={20} />
                           <div>
                             <strong>Cash on Delivery (COD)</strong>
-                            <span>Pay when your order arrives at your door</span>
+                            <span>Pay at your door &middot; +&#8377;10 COD handling fee</span>
                           </div>
                         </button>
                       </div>
@@ -1421,6 +1436,12 @@ export function CheckoutModal({
                           <span>Shipping</span>
                           <span>{shipping === 0 ? "Free" : formatINR(shipping)}</span>
                         </div>
+                        {codFee > 0 && (
+                          <div className="total-row">
+                            <span>COD Handling Fee</span>
+                            <span>{formatINR(codFee)}</span>
+                          </div>
+                        )}
                         <div className="total-row grand-total">
                           <span>Total Payable</span>
                           <span>{formatINR(total)}</span>
