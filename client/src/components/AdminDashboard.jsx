@@ -198,16 +198,28 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
     }
   };
 
-  // Order actions
+  // Order actions (instant local state update + background stats refresh)
   const updateOrderStatus = async (orderId, status) => {
+    const prevOrders = orders;
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+    if (selectedOrder && selectedOrder.id === orderId) {
+      setSelectedOrder((prev) => ({ ...prev, status }));
+    }
     try {
-      await apiRequest(`/api/admin/orders/${orderId}/status`, { method: "PATCH", body: { status } });
-      showToast(`Order marked as ${status}`);
-      await loadAll();
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder((prev) => ({ ...prev, status }));
+      const res = await apiRequest(`/api/admin/orders/${orderId}/status`, {
+        method: "PATCH",
+        body: { status }
+      });
+      if (res?.order) {
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? res.order : o)));
+        if (selectedOrder && selectedOrder.id === orderId) {
+          setSelectedOrder(res.order);
+        }
       }
+      showToast(`Order marked as ${status}`);
+      loadAll();
     } catch (err) {
+      setOrders(prevOrders);
       showToast(err.message);
     }
   };
@@ -824,8 +836,11 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                       <td>
                         <strong>#{o.orderCode}</strong>
                         <div className="td-sub">
-                          {o.paymentMethod.toUpperCase()}
-                          {o.paymentStatus ? ` · ${o.paymentStatus}` : ""}
+                          {String(o.paymentMethod || "").toUpperCase()}
+                          {o.paymentStatus &&
+                          o.paymentStatus.toUpperCase() !== String(o.paymentMethod || "").toUpperCase()
+                            ? ` · ${o.paymentStatus}`
+                            : ""}
                         </div>
                       </td>
                       <td>
@@ -1299,7 +1314,7 @@ export default function AdminDashboard({ user, onBackHome, onCatalogChanged, sho
                     {ORDER_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
                   </select>
                   <button className="btn-danger-outline" onClick={() => deleteOrder(selectedOrder.id, selectedOrder.orderCode)}>
-                    Delete Demo Order
+                    Delete Order
                   </button>
                 </div>
               </motion.div>

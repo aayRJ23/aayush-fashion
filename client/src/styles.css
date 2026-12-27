@@ -711,7 +711,14 @@ a { color: inherit; text-decoration: none; }
   z-index: 1;
 }
 
-.filter-tab.active { color: var(--primary-text); border-color: transparent; }
+.filter-tab.active {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: transparent;
+}
+.filter-tab.active:has(.filter-pill-bg) {
+  background: transparent;
+}
 
 .filter-pill-bg {
   position: absolute;
